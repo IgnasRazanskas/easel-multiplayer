@@ -2,6 +2,7 @@ import { beforeEach, expect, it, vi } from 'vitest';
 import type { Platform } from '../editor/build-server';
 import { addBuildStep, textsInJson, textsInRust } from '../editor/build-step';
 import type { BuildStart, BuiltGame, RunOptions, RunResult } from '../editor/easel';
+import { ServerPackages } from '../editor/server-packages';
 import { FakeEasel } from './fake-easel';
 
 let fake: FakeEasel;
@@ -35,7 +36,7 @@ const start = (changes: Partial<BuildStart> = {}): BuildStart => ({
 });
 /** Builds for a game with these files. */
 async function build(changes: Partial<BuildStart> = {}, platform: Platform = 'windows') {
-  addBuildStep(fake.easel, platform);
+  addBuildStep(fake.easel, new ServerPackages(fake.easel), platform);
   const step = fake.steps.at(-1)!;
   const needed = await step.prepare!(start(changes));
   const files = ['scenes/Main.scene.json', 'a.prefab.json', 'wall.mesh.glb', 'wall.glb', 'a.js'];
@@ -159,9 +160,17 @@ it('names the files that only the server uses', async () => {
     .set('server/extra.json', '{ "bot": "prefabs/Bot.prefab.json" }')
     .set('server/crates/easel-net/src/lib.rs', '"crate"')
     .set('server/src/main.rs', '// "comment"\nspawn("prefabs/Player.prefab.json");');
+  for (const crate of ['easel-net', 'easel-net-core']) {
+    fake.project.set(`server/crates/${crate}/Cargo.toml`, '');
+  }
+  const item = '__packages/inventory/assets/Item.prefab.json';
+  fake.link('inventory', {
+    'server/inventory-server/Cargo.toml': '[package]\nname = "inventory-server"\n',
+    'server/inventory-server/src/lib.rs': `Spawn::new("${item}")`,
+  });
   const { needed } = await build();
   expect(needed).toEqual(
-    expect.arrayContaining(['prefabs/Bot.prefab.json', 'prefabs/Player.prefab.json']),
+    expect.arrayContaining(['prefabs/Bot.prefab.json', 'prefabs/Player.prefab.json', item]),
   );
   expect(needed).not.toContain('comment');
   expect(needed).not.toContain('crate');

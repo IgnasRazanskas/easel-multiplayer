@@ -130,13 +130,48 @@ it('adds a server, and later replaces only the crates', async () => {
   await vi.waitFor(() => expect(toggle().isHidden).toBe(false));
 
   fake.project.set('server/src/main.rs', 'my game').set(CRATE, 'old');
+  fake.project
+    .set('server/crates/easel-net/src/old.rs', '')
+    .set('server/crates/bots/Cargo.toml', '');
   fake.confirm.mockResolvedValueOnce(false);
   await click('add-server');
   expect(fake.project.get(CRATE)).toBe('old');
   await click('add-server');
   expect(fake.project.get(CRATE)).toBe('new crate');
   expect(fake.project.get('server/src/main.rs')).toBe('my game');
+  // Files that the crates do not have anymore go, and other crates stay.
+  expect(fake.project.has('server/crates/easel-net/src/old.rs')).toBe(false);
+  expect(fake.project.has('server/crates/bots/Cargo.toml')).toBe(true);
   expect(fake.alerts.at(-1)![0]).toBe('The server is up to date.');
+});
+
+it('brings the server code of packages as soon as there is some', async () => {
+  const files = {
+    'server/inventory-server/Cargo.toml': '[package]\nname = "inventory-server"\n',
+    'server/inventory-server/src/lib.rs': 'fn',
+  };
+  const code = 'server/crates/inventory-server/src/lib.rs';
+  fake.own.set('server/crates/easel-net-core/Cargo.toml', 'core');
+  fake.own.set('server/crates/easel-packages/packages.json', '{}');
+  fake.project.set(CRATE, 'too old');
+  await activate(fake.easel);
+  const about = fake.link('inventory', files, { title: 'Inventory' });
+  fake.packagesChanged();
+  await vi.waitFor(() => expect(fake.notices.at(-1)).toContain('Inventory has code'));
+  await click('add-server');
+  expect(fake.project.get(code)).toBe('fn');
+
+  fake.linked[0]!.files.set('server/inventory-server/src/lib.rs', 'fn new');
+  fake.packagesChanged();
+  await vi.waitFor(() => expect(fake.project.get(code)).toBe('fn new'));
+  // Someone without the package updates the server, which keeps its code.
+  about.folder = null;
+  await click('add-server');
+  expect(fake.project.get(code)).toBe('fn new');
+  expect(fake.project.get('server/crates/easel-packages/Cargo.toml')).toContain('inventory-server');
+  await click('server');
+  expect(fake.console.text).toContain('Inventory is not on this computer');
+  expect(fake.start.mock.calls[0]![0].args).toEqual(['run']);
 });
 
 it('leaves a folder alone that is something else', async () => {

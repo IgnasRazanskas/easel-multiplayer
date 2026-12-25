@@ -1,6 +1,7 @@
 import type { Easel } from './easel';
 import { GameServer, type GameServerState } from './game-server';
 import { hasServer } from './server-files';
+import type { ServerPackages } from './server-packages';
 
 const NO_SERVER =
   'This project has no multiplayer server. File ▸ Add Multiplayer Server… adds one.';
@@ -20,6 +21,7 @@ export interface ServerControls {
  */
 export function addServerControls(
   easel: Easel,
+  packages: ServerPackages,
   onExists: (exists: boolean) => void,
 ): ServerControls {
   let exists = false;
@@ -27,7 +29,7 @@ export function addServerControls(
   let isBusy = false;
 
   const output = easel.consoles.add({ id: 'server', title: 'Server Console', empty: NO_SERVER });
-  const server = new GameServer(easel, output, (before) => {
+  const server = new GameServer(easel, packages, output, (before) => {
     tell(before);
     update();
   });

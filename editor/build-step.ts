@@ -6,7 +6,8 @@ import {
   type ServerBuild,
 } from './build-server';
 import type { Added, BuildStart, Easel } from './easel';
-import { SERVER } from './server-files';
+import { CRATES, SERVER } from './server-files';
+import type { ServerPackages } from './server-packages';
 
 /** What the server reads of the game: scenes, prefabs and the meshes of colliders. */
 const SERVER_ASSET = /\.(?:scene\.json|prefab\.json|mesh\.glb)$/;
@@ -22,6 +23,7 @@ type Parts = Pick<Easel, 'build' | 'files' | 'programs'>;
  */
 export function addBuildStep(
   easel: Parts,
+  packages: ServerPackages,
   platform: Platform = platformOf(navigator.platform),
 ): Added {
   let settings: Record<string, unknown> = {};
@@ -37,17 +39,19 @@ export function addBuildStep(
       settings = await readSettings(easel);
       checkScene(settings, start);
       const { signal, minify, progress, warn } = start;
+      // The files of packages are in the game that is built, so it needs no folders of them.
+      (await packages.sync()).notes.forEach(warn);
       const onSystem = (system: string): void => progress(`For ${system}`);
       build = await buildServer(easel.programs, platform, { signal, minify, onSystem });
       build.missing.forEach(warn);
-      return textsOfServer(easel);
+      return textsOfServer(easel, await packages.crates());
     },
     run: async ({ game, output }) => {
       if (!build) throw new Error('The server was not compiled.');
       for (const { path, name } of build.programs) await output.copy(path, name);
       await output.write(
         'server.json',
-        JSON.stringify({ ...settings, public: 'public' }, null, 2) + '\n',
+        JSON.stringify({ ...settings, public: 'public', packages: undefined }, null, 2) + '\n',
       );
       for (const { path } of await game.list()) {
         if (SERVER_ASSET.test(path)) await output.copy(`${game.path}/${path}`, `public/${path}`);
@@ -84,13 +88,15 @@ function checkScene(
 }
 
 /** The server spawns prefabs that the games of the players load, so these texts can name files. */
-async function textsOfServer({ files }: Parts): Promise<string[]> {
+async function textsOfServer({ files }: Parts, crates: readonly string[]): Promise<string[]> {
   const texts: string[] = [];
   for (const { path } of await files.list(SERVER, { deep: false })) {
     if (path.endsWith('.json')) texts.push(...textsInJson(await files.readText(path)));
   }
-  for (const { path } of await files.list(`${SERVER}/src`)) {
-    if (path.endsWith('.rs')) texts.push(...textsInRust(await files.readText(path)));
+  for (const folder of [SERVER, ...crates.map((crate) => `${CRATES}/${crate}`)]) {
+    for (const { path } of await files.list(`${folder}/src`)) {
+      if (path.endsWith('.rs')) texts.push(...textsInRust(await files.readText(path)));
+    }
   }
   return [...new Set(texts)];
 }

@@ -1,6 +1,7 @@
 import { findProblem, NEEDS_RUST, PLAIN_OUTPUT } from './cargo';
 import type { Easel, OutputConsole, Program } from './easel';
 import { SERVER } from './server-files';
+import type { ServerPackages } from './server-packages';
 
 export interface GameServerState {
   /** While it is `starting`, Rust builds it. That takes minutes the first time. */
@@ -27,9 +28,13 @@ export class GameServer {
   /** Called once it is not starting anymore. */
   private waiting: (() => void)[] = [];
 
-  /** @param onChange Called after every change of the state, with the one before. */
+  /**
+   * @param packages Brings the code of packages into the project before each start.
+   * @param onChange Called after every change of the state, with the one before.
+   */
   constructor(
     private readonly easel: Pick<Easel, 'programs' | 'storage'>,
+    private readonly packages: Pick<ServerPackages, 'sync'>,
     private readonly output: Pick<OutputConsole, 'write' | 'clear'>,
     private readonly onChange: (before: GameServerState) => void,
   ) {}
@@ -107,7 +112,11 @@ export class GameServer {
     this.output.clear();
     this.change({ status: 'starting', port: null, problem: null });
     try {
-      const options = { args: ['run'], folder: SERVER, env: PLAIN_OUTPUT };
+      const { notes, args: more } = await this.packages.sync();
+      if (turn !== this.turn) return;
+      for (const note of notes) this.output.write(`${note}\n`);
+      const args = more.length > 0 ? ['run', '--', ...more] : ['run'];
+      const options = { args, folder: SERVER, env: PLAIN_OUTPUT };
       const program = await programs.start({ id: PROGRAM, command, ...options });
       // One that nobody wants anymore is ended by what comes next.
       if (turn === this.turn) this.follow(program, null);

@@ -7,10 +7,11 @@ let fake: FakeEasel;
 let states: string[];
 let output: string;
 let server: GameServer;
+const sync = vi.fn(() => Promise.resolve({ notes: [] as string[], args: [] as string[] }));
 
 const make = (): GameServer => {
   const text = { write: (more: string) => void (output += more), clear: () => void (output = '') };
-  const made: GameServer = new GameServer(fake.easel, text, () => {
+  const made: GameServer = new GameServer(fake.easel, { sync }, text, () => {
     if (states.at(-1) !== made.state.status) states.push(made.state.status);
   });
   return made;
@@ -103,6 +104,19 @@ it('finds the one that runs when the window was loaded again', async () => {
   expect(latest().isRunning).toBe(false);
 });
 
+it('gets the code of packages first, and does not start without it', async () => {
+  const args = ['--package', 'inventory=/packages/inventory'];
+  sync.mockResolvedValueOnce({ notes: ['Someone changed a file.'], args });
+  await server.start();
+  expect(fake.start.mock.calls[0]![0].args).toEqual(['run', '--', ...args]);
+  expect(output).toBe('Someone changed a file.\n');
+  await server.stop();
+  sync.mockRejectedValueOnce(new Error('It is too old.'));
+  await expect(server.start()).rejects.toThrow('It is too old.');
+  expect(server.state.status).toBe('stopped');
+  expect(fake.started).toHaveLength(1);
+});
+
 it('needs Rust', async () => {
   fake.found.clear();
   await expect(server.start()).rejects.toThrow('rustup.rs');
@@ -122,5 +136,7 @@ error: process didn't exit successfully: \`target\\debug\\game-server.exe\` (exi
 `;
   expect(findProblem(crashed)).toBe('There is no server.json here.');
   expect(findProblem('error: linker `link.exe` not found')).toContain('Visual Studio Build Tools');
+  const old = `error: failed to select a version for the requirement \`easel-net-core = "^1.1"\``;
+  expect(findProblem(old)).toContain('Add Multiplayer Server');
   expect(findProblem('')).toBe('It ended by itself.');
 });

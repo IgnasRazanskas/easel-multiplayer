@@ -13,6 +13,10 @@ export function findProblem(output: string): string {
   if (/linker `link\.exe` not found|link: extra operand/.test(output)) {
     return 'Rust needs the C++ tools of Microsoft on Windows. Install "Desktop development with C++" of the Visual Studio Build Tools.';
   }
+  // Each crate says which versions of the others it works with.
+  if (/failed to select a version for the requirement `easel-/.test(output)) {
+    return 'A package needs newer crates of Multiplayer. File ▸ Add Multiplayer Server… updates them.';
+  }
   const lines = output.split(/\r?\n/).map((line) => line.trimEnd());
   // Cargo says this last before the server itself starts to print.
   const started = lines.findIndex((line) => /^\s+Running `/.test(line));

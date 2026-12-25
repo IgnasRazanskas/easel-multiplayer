@@ -2,16 +2,18 @@ import { addBuildStep } from './build-step';
 import { addServerControls } from './controls';
 import type { Added, Easel } from './easel';
 import { addServer, hasServer } from './server-files';
+import { ServerPackages } from './server-packages';
 
 const NEXT_STEPS =
   'With Rust installed (rustup.rs), start it with the server button next to Play. Give shared objects a Network Object component, and connect with app.network.connect() in a script.';
 
 export async function activate(easel: Easel): Promise<void> {
   let step: Added | null = null;
-  const controls = addServerControls(easel, (exists) => {
+  const packages = new ServerPackages(easel);
+  const controls = addServerControls(easel, packages, (exists) => {
     // Without a server there is nothing to build, so the dialog does not ask about it.
     step?.remove();
-    step = exists ? addBuildStep(easel) : null;
+    step = exists ? addBuildStep(easel, packages) : null;
   });
   const refresh = (): void => {
     controls.refresh().catch((error: unknown) => console.error(error));
@@ -22,7 +24,7 @@ export async function activate(easel: Easel): Promise<void> {
     title: 'Add Multiplayer Server…',
     menu: 'file',
     run: async () => {
-      await addFromMenu(easel);
+      await addFromMenu(easel, packages);
       refresh();
     },
   });
@@ -36,27 +38,36 @@ export async function activate(easel: Easel): Promise<void> {
         return 'The project has a server already, in server/. Nothing was changed.';
       }
       await addServer(easel);
+      await packages.sync();
       refresh();
       return 'Added server/. Its code goes in server/src/main.rs, and server.json has its settings.';
     },
   });
   easel.files.onChange(refresh);
+  // So that their code is there to read, and in the next commit, before anyone starts the server.
+  easel.packages.onChange(() => {
+    packages.sync().catch((error: unknown) => {
+      const reason = error instanceof Error ? error.message : String(error);
+      easel.notify(`The server cannot be started now. ${reason}`);
+    });
+  });
   await controls.refresh();
 }
 
 /** What **File ▸ Add Multiplayer Server…** does. */
-async function addFromMenu(easel: Easel): Promise<void> {
+async function addFromMenu(easel: Easel, packages: ServerPackages): Promise<void> {
   const isUpdate = await hasServer(easel);
   if (isUpdate) {
     const isAgreed = await easel.confirm('This project has a multiplayer server already.', {
       accept: 'Update',
       detail:
-        'Replace the files in server/crates/ with those of this version of the package? Your own code in server/src/ and server.json stay as they are.',
+        'Replace the files of Multiplayer in server/crates/ with those of this version of the package? Your own code in server/src/ and server.json stay as they are.',
     });
     if (!isAgreed) return;
   }
   try {
     await addServer(easel);
+    await packages.sync();
   } catch (error) {
     const detail = error instanceof Error ? error.message : String(error);
     await easel.alert('Could not add the server.', { detail });

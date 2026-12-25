@@ -5,6 +5,8 @@ import type {
   Command,
   CommandOptions,
   Easel,
+  InstallOptions,
+  LinkedPackage,
   OutputConsole,
   PlayStart,
   Program,
@@ -80,9 +82,32 @@ export class FakeEasel {
   beforePlay!: (start: PlayStart) => void | Promise<void>;
   /** Tells the package that files may have changed. */
   changed!: () => void;
+  /** Other packages that the project links, and what is in their files. */
+  readonly linked: { about: LinkedPackage; files: Map<string, string> }[] = [];
+  /** Tells the package that there are others now. */
+  packagesChanged!: () => void;
+  readonly installs: string[] = [];
 
-  private list(folder: string, deep: boolean) {
-    return [...this.project]
+  /** Links a package with server code, unless `about` says something else. */
+  link(name: string, files: Record<string, string>, about: Partial<LinkedPackage> = {}) {
+    const item = {
+      ...{ name, title: name.toUpperCase(), version: '1.0.0', folder: `/packages/${name}` },
+      ...{ needs: ['easel-net'], can: ['programs'], wants: [], components: [] },
+      ...about,
+    } as LinkedPackage;
+    this.linked.push({ about: item, files: new Map(Object.entries(files)) });
+    return item as { -readonly [K in keyof LinkedPackage]: LinkedPackage[K] };
+  }
+
+  private filesOf(name: string): Map<string, string> {
+    if (name === 'easel-net') return this.own;
+    const files = this.linked.find(({ about }) => about.name === name)?.files;
+    if (!files) throw new Error(`The project does not link the package ${name}.`);
+    return files;
+  }
+
+  private list(folder: string, deep: boolean, files = this.project) {
+    return [...files]
       .filter(([path]) => path.startsWith(`${folder}/`))
       .filter(([path]) => deep || !path.slice(folder.length + 1).includes('/'))
       .map(([path, text]) => ({ path, size: text.length }));
@@ -101,14 +126,39 @@ export class FakeEasel {
       read: (path: string) => this.readText(path),
       readText: (path: string) => this.readText(path),
       write: (path: string, text: string) => Promise.resolve(void this.project.set(path, text)),
-      install: ({ from, to }: { from: string; to: string }) => {
-        for (const [path, text] of this.own) {
-          if (path.startsWith(`${from}/`)) this.project.set(to + path.slice(from.length), text);
+      remove: (path: string) => {
+        for (const key of [...this.project.keys()]) {
+          if (key === path || key.startsWith(`${path}/`)) this.project.delete(key);
         }
-        return Promise.resolve({ added: [], updated: [], kept: [] });
+        return Promise.resolve();
+      },
+      // Files with "mine" in them are those that someone changed.
+      install: ({ from, to, replace, package: source = 'easel-net' }: InstallOptions) => {
+        this.installs.push(`${source}/${from}`);
+        const kept: string[] = [];
+        for (const [path, text] of this.filesOf(source)) {
+          if (!path.startsWith(`${from}/`)) continue;
+          const target = to + path.slice(from.length);
+          if (!replace && this.project.get(target)?.includes('mine')) kept.push(target);
+          else this.project.set(target, text);
+        }
+        return Promise.resolve({ added: [], updated: [], kept });
       },
       onChange: (listener: () => void) => {
         this.changed = listener;
+        return { remove: () => undefined };
+      },
+    },
+    packages: {
+      linked: () => [
+        ...[{ name: 'easel-net', folder: '/packages/easel-net', needs: [], components: [] }],
+        ...this.linked.map(({ about }) => about),
+      ],
+      list: (name: string, folder: string) =>
+        Promise.resolve(this.list(folder, true, this.filesOf(name))),
+      readText: (name: string, path: string) => Promise.resolve(this.filesOf(name).get(path)),
+      onChange: (listener: () => void) => {
+        this.packagesChanged = listener;
         return { remove: () => undefined };
       },
     },

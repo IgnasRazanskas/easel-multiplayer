@@ -39,6 +39,7 @@ export interface Easel {
    */
   readonly apiVersion: number;
   readonly package: PackageAbout;
+  readonly packages: Packages;
   readonly views: Views;
   readonly sceneView: SceneView;
   readonly scene: SceneAccess;
@@ -73,6 +74,61 @@ export interface PackageAbout {
   url(path: string): string;
   /** Where a file of the package is on this computer, for a program that reads or runs it. */
   file(path: string): string;
+}
+
+/**
+ * The packages that the project links, this one included. A package that others build on finds out here
+ * what they bring for it, so it does not have to know them.
+ */
+export interface Packages {
+  /** Each comes after those that it needs. */
+  linked(): LinkedPackage[];
+  /**
+   * Called when something in {@link linked} is different: a package was added, removed or updated, its
+   * components changed, or the user allowed it something. Changes of its other files are not told.
+   */
+  onChange(listener: () => void): Added;
+  /**
+   * Every file in a folder of a package and in those in it, with paths relative to the package. None if
+   * there is no such folder. It needs `"files"` in `easel.uses`, like {@link Files}.
+   */
+  list(name: string, folder?: string): Promise<{ readonly path: string; readonly size: number }[]>;
+  /** Reads a file of a package. It needs `"files"` too. */
+  readText(name: string, path: string): Promise<string>;
+}
+
+export interface LinkedPackage {
+  readonly name: string;
+  readonly title: string;
+  /** From `package.json`. Empty without one. */
+  readonly version: string;
+  /** Where it is on this computer, with forward slashes. Null if it is not there. */
+  readonly folder: string | null;
+  /** The names of the packages that it needs, also of those that it works without. */
+  readonly needs: readonly string[];
+  /**
+   * What of `easel.uses` in its `package.json` the user allowed. Look for `"programs"` before you
+   * compile or run code of another package.
+   */
+  readonly can: readonly PackageUse[];
+  /** What of it the user did not allow, or was not asked about yet. */
+  readonly wants: readonly PackageUse[];
+  /** The types of components that it adds, as in the files of its `components/` folder. */
+  readonly components: readonly PackageComponent[];
+}
+
+export type PackageUse = 'programs' | 'files' | 'build' | 'ai';
+
+export interface PackageComponent {
+  /** As in saved scenes, such as `inventory:item`. */
+  readonly type: string;
+  readonly title: string;
+  /** What scripts find it by: `entity.<property>`. */
+  readonly property: string;
+  /** Each has a `name`, a `type`, and what else its file says, such as `default`. */
+  readonly fields: readonly ({ readonly name: string; readonly type: string } & Readonly<
+    Record<string, unknown>
+  >)[];
 }
 
 // --- Panels ---------------------------------------------------------------------------------------
@@ -474,6 +530,7 @@ export interface Files {
   /**
    * Copies a folder of the package to the project. Files that someone made or changed stay as they are,
    * unless `replace` is true, so it can be called again to get those of a newer version of the package.
+   * Links, `node_modules` and folders with a `CACHEDIR.TAG`, such as the `target` of Cargo, are left out.
    */
   install(options: InstallOptions): Promise<InstallResult>;
 }
@@ -481,6 +538,8 @@ export interface Files {
 export interface InstallOptions {
   /** The folder in the package. */
   from: string;
+  /** The name of the linked package that has the folder. This package by default. */
+  package?: string;
   /** The folder in the project, which is made if needed. The project itself by default. */
   to?: string;
   /** Also replaces files that someone made or changed. Only for folders that nobody should change. */
