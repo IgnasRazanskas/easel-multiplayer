@@ -18,6 +18,17 @@
       "time": 4.5,
       "players": [{ "id": 1, "name": "Ada", "data": null }]
     },
+    {
+      "t": "welcome",
+      "version": 1,
+      "player": 2,
+      "tickRate": 60,
+      "sendRate": 20,
+      "scene": "scenes/Main.scene.json",
+      "time": 4.5,
+      "players": [],
+      "packages": ["inventory"]
+    },
     { "t": "reject", "reason": "The game is full." },
     { "t": "ready" },
     { "t": "join", "player": { "id": 2, "name": "Bob", "data": null } },

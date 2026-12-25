@@ -5,11 +5,11 @@
 //! and its packets are passed on.
 
 use crate::app::App;
-use crate::config::Config;
 use crate::server::Server;
 use easel_net::packet::{channel_of, decode, encode};
 use easel_net::websocket::{Accepted, Listener, Socket, WebSocketServer};
 use easel_net::{Channel, ClientEvent, Packet, Result, ServerTransport};
+use easel_net_core::Config;
 use serde::{Deserialize, Serialize};
 use std::io::Read;
 use std::sync::Arc;
@@ -248,7 +248,7 @@ fn host(app: &App, mut config: Config, request: Request) -> Result<(Server, Stri
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::server::Game;
+    use easel_net_core::Game;
     use easel_net::memory::{MemoryNetwork, MemoryServer};
     use easel_net::websocket::WebSocketClient;
     use easel_net::{json, ClientTransport, Relay, Value};

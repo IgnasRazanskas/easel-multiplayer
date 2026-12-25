@@ -6,6 +6,7 @@ pub mod memory;
 pub mod message;
 pub mod packet;
 pub mod transport;
+#[cfg(feature = "websocket")]
 pub mod websocket;
 
 pub use message::{

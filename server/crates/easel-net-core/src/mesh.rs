@@ -1,10 +1,10 @@
 //! The triangles of meshes, for Convex Hull and Triangle Mesh colliders.
 
+use crate::files::Files;
 use easel_net::math::Vec3;
 use easel_net::Result;
 use serde_json::Value;
 use std::f32::consts::{PI, TAU};
-use std::path::Path;
 
 #[derive(Clone, Debug, Default)]
 pub struct Geometry {
@@ -15,8 +15,8 @@ pub struct Geometry {
 const SIDES: u32 = 20;
 
 impl Geometry {
-    /// * `mesh` - A path below the public folder, or a built-in mesh such as `builtin:cube`.
-    pub fn load(public: &Path, mesh: &str) -> Result<Self> {
+    /// * `mesh` - The path of a file, or a built-in mesh such as `builtin:cube`.
+    pub fn load(files: &Files, mesh: &str) -> Result<Self> {
         match mesh {
             "builtin:cube" => Ok(cube()),
             "builtin:plane" => Ok(plane()),
@@ -33,12 +33,7 @@ impl Geometry {
                 Err(format!("{mesh} cannot be a collider on a server").into())
             }
             _ => {
-                if mesh.split(['/', '\\']).any(|part| part == "..") {
-                    return Err(format!("{mesh} is not below the public folder").into());
-                }
-                let bytes = std::fs::read(public.join(mesh))
-                    .map_err(|error| format!("Cannot read {mesh}: {error}"))?;
-                read_glb(&bytes).map_err(|error| format!("{mesh}: {error}").into())
+                read_glb(&files.read(mesh)?).map_err(|error| format!("{mesh}: {error}").into())
             }
         }
     }
@@ -252,18 +247,20 @@ fn read_indices(gltf: &Value, data: &[u8], index: &Value) -> Result<Vec<u32>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::Config;
     use easel_net::json;
 
     #[test]
     fn makes_closed_built_in_meshes() {
+        let files = Files::new(&Config::default());
         for (name, height) in [("cube", 0.5), ("sphere", 0.5), ("cone", 0.5), ("capsule", 1.0)] {
-            let geometry = Geometry::load(Path::new("."), &format!("builtin:{name}")).unwrap();
+            let geometry = Geometry::load(&files, &format!("builtin:{name}")).unwrap();
             let top = geometry.vertices.iter().fold(0.0_f32, |top, v| top.max(v[1]));
             assert!((top - height).abs() < 0.0001, "{name} is {top} high");
             let count = geometry.vertices.len() as u32;
             assert!(geometry.triangles.iter().flatten().all(|&i| i < count));
         }
-        assert!(Geometry::load(Path::new("."), "builtin:torus").is_err());
+        assert!(Geometry::load(&files, "builtin:torus").is_err());
     }
 
     #[test]

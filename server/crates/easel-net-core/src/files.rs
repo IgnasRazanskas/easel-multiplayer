@@ -1,0 +1,83 @@
+use crate::config::Config;
+use easel_net::Result;
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+/// What the assets of linked packages start with, as in `__packages/tween/assets/Slide.prefab.json`.
+const PACKAGES: &str = "__packages";
+
+/// Finds the files that scenes name, which are below the public folder or in a linked package.
+#[derive(Clone, Debug)]
+pub struct Files {
+    public: PathBuf,
+    /// The folders of packages by their names. A finished build has their assets in its own folder.
+    packages: BTreeMap<String, PathBuf>,
+}
+
+impl Files {
+    pub fn new(config: &Config) -> Self {
+        Self {
+            public: config.public.clone(),
+            packages: config.packages.clone(),
+        }
+    }
+
+    pub fn read(&self, path: &str) -> Result<Vec<u8>> {
+        let file = self.locate(path)?;
+        std::fs::read(&file).map_err(|error| {
+            let missing = missing_package(path, &file);
+            format!("Cannot read {path}, which should be {}: {error}{missing}", file.display()).into()
+        })
+    }
+
+    fn locate(&self, path: &str) -> Result<PathBuf> {
+        let parts: Vec<&str> = path.split(['/', '\\']).collect();
+        if parts.contains(&"..") || Path::new(path).is_absolute() {
+            return Err(format!("{path} is not below the public folder").into());
+        }
+        if let [PACKAGES, name, "assets", rest @ ..] = &parts[..] {
+            if let Some(folder) = self.packages.get(*name) {
+                return Ok(folder.join("assets").join(rest.join("/")));
+            }
+        }
+        Ok(self.public.join(path))
+    }
+}
+
+/// Says how to find the files of a package where nothing says it.
+fn missing_package(path: &str, file: &Path) -> String {
+    let is_known = !file.ends_with(path);
+    match path.strip_prefix(PACKAGES).and_then(|rest| rest.split('/').nth(1)) {
+        Some(name) if !is_known => {
+            format!(". Say where the package is with --package {name}=<folder>")
+        }
+        _ => String::new(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn finds_files_of_the_game_and_of_packages() {
+        let files = Files::new(&Config {
+            public: "game/public".into(),
+            packages: [("tween".to_string(), "packages/tween".into())].into(),
+            ..Config::default()
+        });
+        let at = |path: &str| files.locate(path).unwrap();
+        assert_eq!(at("prefabs/A.prefab.json"), Path::new("game/public/prefabs/A.prefab.json"));
+        let slide = "__packages/tween/assets/a/Slide.prefab.json";
+        assert_eq!(at(slide), Path::new("packages/tween/assets/a/Slide.prefab.json"));
+        // As in a finished build, where it says nothing about the package.
+        let other = "__packages/other/assets/B.prefab.json";
+        assert_eq!(at(other), Path::new("game/public").join(other));
+        let error = files.read(other).unwrap_err().to_string();
+        assert!(error.contains("--package other=<folder>"), "{error}");
+        assert!(!files.read(slide).unwrap_err().to_string().contains("--package"));
+
+        assert!(files.locate("../secret.json").is_err());
+        assert!(files.locate("__packages/tween/assets/../../secret.json").is_err());
+    }
+}

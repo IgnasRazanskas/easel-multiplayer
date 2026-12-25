@@ -1,13 +1,13 @@
 //! The parts of `*.scene.json` and `*.prefab.json` files that matter to a server. Fields and
 //! defaults are those of `physics-settings.js` and `network-settings.js` of the game.
 
+use crate::files::Files;
 use easel_net::math::{add, from_euler, mul, rotate, turn, Quat, Vec3, NO_ROTATION};
 use easel_net::{Authority, Result};
 use serde::de::DeserializeOwned;
 use serde::Deserialize;
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
-use std::path::Path;
 
 /// A scene or prefab. Parents come before their children, and the first object of a prefab is its
 /// root.
@@ -52,15 +52,9 @@ fn yes() -> bool {
 }
 
 impl SceneFile {
-    /// * `path` - Below the public folder.
-    pub fn load(public: &Path, path: &str) -> Result<Self> {
-        if path.split(['/', '\\']).any(|part| part == "..") {
-            return Err(format!("{path} is not below the public folder").into());
-        }
-        let text = std::fs::read_to_string(public.join(path)).map_err(|error| {
-            format!("Cannot read {path} in {}: {error}", public.display())
-        })?;
-        serde_json::from_str(&text).map_err(|error| format!("{path} is not valid: {error}").into())
+    pub fn load(files: &Files, path: &str) -> Result<Self> {
+        serde_json::from_slice(&files.read(path)?)
+            .map_err(|error| format!("{path} is not valid: {error}").into())
     }
 
     /// Where every object is in the world, by id.
@@ -416,10 +410,5 @@ mod tests {
         let enabled = scene.enabled();
         assert_eq!(enabled.len(), 1, "B is off, and C is in it");
         assert_eq!(enabled[0].id, "a");
-    }
-
-    #[test]
-    fn stays_in_the_public_folder() {
-        assert!(SceneFile::load(Path::new("."), "../secret.json").is_err());
     }
 }

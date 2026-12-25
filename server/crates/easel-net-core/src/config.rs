@@ -1,5 +1,6 @@
 use easel_net::Result;
 use serde::Deserialize;
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 /// What `server.json` holds. The command line can change most of it.
@@ -9,6 +10,9 @@ pub struct Config {
     /// The folder with scenes and prefabs, relative to `server.json`: the `public` folder of the
     /// project, or a finished build of the game.
     pub public: PathBuf,
+    /// The folders of packages that the project links, by their names, also relative to `server.json`.
+    /// Scenes can use prefabs and meshes in them. A finished build has those files itself.
+    pub packages: BTreeMap<String, PathBuf>,
     /// The scene to run, below that folder.
     pub scene: String,
     /// The prefab that every player gets, below that folder.
@@ -24,6 +28,7 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             public: PathBuf::from("../public"),
+            packages: BTreeMap::new(),
             scene: "scenes/Main.scene.json".to_string(),
             player_prefab: None,
             listen: "0.0.0.0:7777".to_string(),
@@ -41,6 +46,9 @@ impl Config {
             .map_err(|error| format!("{} is not valid: {error}", path.display()))?;
         if let Some(folder) = path.parent() {
             config.public = folder.join(&config.public);
+            for package in config.packages.values_mut() {
+                *package = folder.join(&*package);
+            }
         }
         Ok(config)
     }

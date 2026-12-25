@@ -1,0 +1,336 @@
+use crate::code::{Behaviour, Code, Component, Game, System};
+use crate::config::Config;
+use crate::physics::{Touch, STEP};
+use crate::scope::Scope;
+use crate::world::{Audience, Event, World};
+use easel_net::{
+    ClientMessage, ObjectId, PlayerId, PlayerInfo, Result, RpcTarget, ServerMessage, Transform,
+    Value,
+};
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+/// The code of a component on one object.
+struct Attached {
+    package: Arc<str>,
+    code: Box<dyn Component>,
+}
+
+/// A package with what it does for the whole game.
+struct Running {
+    package: Arc<str>,
+    systems: Vec<Box<dyn System>>,
+}
+
+/// A running game with its code. It neither knows how players are connected nor what time it is: who
+/// uses it gives it what games say, and sends them what it has for them.
+///
+/// The code of packages runs before that of the game, and that of a package after those it needs.
+pub struct Simulation {
+    code: Code,
+    game: Box<dyn Game>,
+    packages: Vec<Running>,
+    components: BTreeMap<ObjectId, Vec<Attached>>,
+    behaviours: BTreeMap<ObjectId, Box<dyn Behaviour>>,
+    world: World,
+}
+
+impl Simulation {
+    pub fn new(config: &Config, code: &Code) -> Result<Self> {
+        let packages = code.packages.iter().map(|package| {
+            let (package, systems) = package.start();
+            Running { package, systems }
+        });
+        let mut simulation = Self {
+            code: code.clone(),
+            game: (code.game)(),
+            packages: packages.collect(),
+            components: BTreeMap::new(),
+            behaviours: BTreeMap::new(),
+            world: World::new(config, code.packages.types())?,
+        };
+        simulation.with_systems(None, |system, world| system.start(world));
+        simulation.game.start(&mut simulation.world);
+        simulation.dispatch();
+        Ok(simulation)
+    }
+
+    pub fn world(&self) -> &World {
+        &self.world
+    }
+
+    pub fn world_mut(&mut self) -> &mut World {
+        &mut self.world
+    }
+
+    /// The names of the packages that have code here.
+    pub fn packages(&self) -> Vec<String> {
+        self.code.packages.names().map(str::to_string).collect()
+    }
+
+    /// Goes on by 1/60 of a second.
+    pub fn tick(&mut self) {
+        self.with_systems(None, |system, world| system.tick(world, STEP));
+        self.game.tick(&mut self.world, STEP);
+        self.dispatch();
+        let ids: Vec<ObjectId> = self.components.keys().copied().collect();
+        for id in ids {
+            self.with_components(id, None, |component, world| component.tick(world, id, STEP));
+        }
+        let ids: Vec<ObjectId> = self.behaviours.keys().copied().collect();
+        for id in ids {
+            self.with_behaviour(id, |behaviour, world| behaviour.tick(world, id, STEP));
+        }
+        self.dispatch();
+        self.world.step();
+        self.dispatch();
+    }
+
+    // --- Players ---------------------------------------------------------------------------------
+
+    /// Whether the game lets someone in, or what to tell them.
+    pub fn accept(&mut self, name: &str, data: &Value) -> std::result::Result<(), String> {
+        self.game.accept(&self.world, name, data)
+    }
+
+    /// Adds a player, whom the others hear about. Send them [`Simulation::spawn_messages`], and then
+    /// call [`Simulation::joined`].
+    pub fn add_player(&mut self, player: PlayerInfo) {
+        self.world.add_player(player);
+    }
+
+    /// All that a new player has to know.
+    pub fn spawn_messages(&self) -> Vec<ServerMessage> {
+        self.world.spawn_messages()
+    }
+
+    /// Lets game code welcome a player.
+    pub fn joined(&mut self, player: PlayerId) {
+        self.with_systems(None, |system, world| system.joined(world, player));
+        self.game.joined(&mut self.world, player);
+        self.dispatch();
+    }
+
+    /// Takes away a player with what is theirs.
+    pub fn leave(&mut self, player: PlayerId) {
+        self.with_systems(None, |system, world| system.left(world, player));
+        self.game.left(&mut self.world, player);
+        self.dispatch();
+        self.world.remove_player(player);
+        self.dispatch();
+    }
+
+    /// Takes what the game of a player says. A broken or modified one can say anything.
+    pub fn receive(&mut self, player: PlayerId, message: ClientMessage) {
+        match message {
+            ClientMessage::Rpc { id, name, args, to } => self.call(player, id, name, args, to),
+            ClientMessage::Vars { id, mut vars } => {
+                // Those of packages are for their code here, which may trust them.
+                vars.retain(|name, _| self.code.packages.owner_of(name).is_none());
+                if !vars.is_empty() {
+                    self.world.receive_vars(player, id, vars);
+                }
+            }
+            ClientMessage::Input { id, seq, data } => {
+                self.world.receive_input(player, id, seq, data);
+            }
+            ClientMessage::Hello { .. } | ClientMessage::Ping { .. } => {}
+        }
+    }
+
+    pub fn receive_transforms(&mut self, player: PlayerId, transforms: &[Transform]) {
+        self.world.receive_transforms(player, transforms);
+    }
+
+    fn call(&mut self, from: PlayerId, id: ObjectId, name: String, args: Value, to: RpcTarget) {
+        let audience = match to {
+            RpcTarget::Server => {
+                self.world.events.push_back(Event::Rpc {
+                    id,
+                    name,
+                    args,
+                    from,
+                });
+                return self.dispatch();
+            }
+            RpcTarget::All => Audience::All,
+            RpcTarget::Others => Audience::Except(from),
+            RpcTarget::Owner => Audience::One(from),
+        };
+        // What games hear from a package with code here is what that code says.
+        let is_of_package = self.code.packages.owner_of(&name).is_some();
+        if !is_of_package && self.world.has_authority(from, id) {
+            self.world.send_call(audience, id, &name, args, from);
+        }
+    }
+
+    // --- For players -----------------------------------------------------------------------------
+
+    /// Makes messages of the variables that were set since the last time.
+    pub fn send_vars(&mut self) {
+        self.world.send_all_changes();
+    }
+
+    /// What to send, and to whom.
+    pub fn take_messages(&mut self) -> Vec<(Audience, ServerMessage)> {
+        self.world.take_outbox()
+    }
+
+    /// Where objects are now, if games do not know that yet, each with the player who said so, or 0.
+    pub fn take_transforms(&mut self) -> Vec<(PlayerId, Transform)> {
+        self.world.take_transforms()
+    }
+
+    /// Whose connection has to end, and why.
+    pub fn take_kicks(&mut self) -> Vec<(PlayerId, String)> {
+        std::mem::take(&mut self.world.kicks)
+    }
+
+    // --- Game code -------------------------------------------------------------------------------
+
+    /// * `package` - None for those of all packages.
+    fn with_systems(
+        &mut self,
+        package: Option<&str>,
+        mut action: impl FnMut(&mut dyn System, &mut Scope),
+    ) {
+        for running in &mut self.packages {
+            if package.is_some_and(|name| name != &*running.package) {
+                continue;
+            }
+            for system in &mut running.systems {
+                action(system.as_mut(), &mut self.world.scope(&running.package));
+            }
+        }
+    }
+
+    /// Runs code of components as long as their object is there.
+    ///
+    /// * `package` - None for those of all packages.
+    fn with_components(
+        &mut self,
+        id: ObjectId,
+        package: Option<&str>,
+        mut action: impl FnMut(&mut dyn Component, &mut Scope),
+    ) {
+        for Attached { package: own, code } in self.components.get_mut(&id).into_iter().flatten() {
+            if !self.world.exists(id) {
+                return;
+            }
+            if package.map_or(true, |name| name == &**own) {
+                action(code.as_mut(), &mut self.world.scope(own));
+            }
+        }
+    }
+
+    fn with_behaviour(
+        &mut self,
+        id: ObjectId,
+        action: impl FnOnce(&mut dyn Behaviour, &mut World),
+    ) {
+        // Other code may have despawned it in this tick.
+        if let Some(behaviour) = self.behaviours.get_mut(&id) {
+            if self.world.exists(id) {
+                action(behaviour.as_mut(), &mut self.world);
+            }
+        }
+    }
+
+    /// Tells game code what happened, and what happens because of that, until it is quiet.
+    fn dispatch(&mut self) {
+        while let Some(event) = self.world.events.pop_front() {
+            match event {
+                Event::Spawned(id) => self.spawned(id),
+                Event::Despawned(id) => self.despawned(id),
+                Event::OwnerChanged(id, old) => {
+                    self.with_components(id, None, |c, world| c.owner_changed(world, id, old));
+                    self.with_behaviour(id, |b, world| b.owner_changed(world, id, old));
+                }
+                Event::Touched(touch) => {
+                    self.touched(&touch, touch.a, touch.b);
+                    self.touched(&touch, touch.b, touch.a);
+                }
+                Event::Rpc {
+                    id,
+                    name,
+                    args,
+                    from,
+                } => self.called(id, from, &name, &args),
+            }
+        }
+    }
+
+    fn spawned(&mut self, id: ObjectId) {
+        if !self.world.exists(id) {
+            return; // it is gone again already
+        }
+        let packages = self.code.packages.iter();
+        let has = |kind: &str| self.world.component(id, kind).is_some();
+        let attached = packages.flat_map(|package| package.attach(has));
+        let attached = attached.map(|(package, code)| Attached { package, code });
+        let attached: Vec<Attached> = attached.collect();
+        if !attached.is_empty() {
+            self.components.insert(id, attached);
+            self.with_components(id, None, |component, world| component.spawned(world, id));
+        }
+
+        let name = self.world.behaviour(id);
+        if name.is_empty() {
+            return;
+        }
+        let Some(make) = self.code.behaviours.get(name) else {
+            eprintln!(
+                "\"{}\" has the behaviour \"{name}\", which main.rs does not add",
+                self.world.name(id)
+            );
+            return;
+        };
+        self.behaviours.insert(id, make());
+        self.with_behaviour(id, |behaviour, world| behaviour.spawned(world, id));
+    }
+
+    fn despawned(&mut self, id: ObjectId) {
+        for Attached { package, mut code } in self.components.remove(&id).into_iter().flatten() {
+            code.despawned(&mut self.world.scope(&package), id);
+        }
+        if let Some(mut behaviour) = self.behaviours.remove(&id) {
+            behaviour.despawned(&mut self.world, id);
+        }
+    }
+
+    fn touched(&mut self, touch: &Touch, id: ObjectId, other: ObjectId) {
+        let &Touch {
+            started, trigger, ..
+        } = touch;
+        self.with_components(id, None, |component, world| {
+            if started {
+                component.touched(world, id, other, trigger);
+            } else {
+                component.released(world, id, other, trigger);
+            }
+        });
+        self.with_behaviour(id, |behaviour, world| {
+            if started {
+                behaviour.touched(world, id, other, trigger);
+            } else {
+                behaviour.released(world, id, other, trigger);
+            }
+        });
+    }
+
+    /// Only the package that a name belongs to hears a call, or otherwise only the game.
+    fn called(&mut self, id: ObjectId, from: PlayerId, name: &str, args: &Value) {
+        match (self.code.packages.owner_of(name), id) {
+            (Some((package, name)), 0) => {
+                self.with_systems(Some(&package), |s, world| s.rpc(world, from, name, args));
+            }
+            (Some((package, name)), _) => {
+                self.with_components(id, Some(&package), |component, world| {
+                    component.rpc(world, id, from, name, args);
+                });
+            }
+            (None, 0) => self.game.rpc(&mut self.world, from, name, args),
+            (None, _) => self.with_behaviour(id, |b, world| b.rpc(world, id, from, name, args)),
+        }
+    }
+}

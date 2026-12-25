@@ -1,11 +1,16 @@
 [package]
 name = "easel-net"
 description = "Packets and transports shared by the servers and clients of Easel games."
-version = "0.1.0"
+version = "1.0.0"
 edition = "2021"
 publish = false
+
+[features]
+default = ["websocket"]
+# Connections over WebSockets. What only simulates a game does without them.
+websocket = ["dep:tungstenite"]
 
 [dependencies]
 serde = { version = "1.0.183", features = ["derive"] }
 serde_json = "1"
-tungstenite = "0.26"
+tungstenite = { version = "0.26", optional = true }

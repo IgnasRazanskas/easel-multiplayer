@@ -1,5 +1,7 @@
 use crate::config::Config;
+use crate::files::Files;
 use crate::mesh::Geometry;
+use crate::packages::ComponentTypes;
 use crate::physics::{Body, BodyParts, Physics, Touch, STEP};
 use crate::scene::{
     BodyType, Character, Collider, Joint, MeshRenderer, NetworkObject, Pose, Rigidbody, SceneFile,
@@ -13,7 +15,6 @@ use easel_net::{
     Vars,
 };
 use std::collections::{BTreeMap, HashMap, VecDeque};
-use std::path::PathBuf;
 use std::sync::Arc;
 
 /// Objects at rest are sent this often too, in seconds, in case the last packet got lost.
@@ -75,11 +76,18 @@ impl Spawn {
         self.vars.insert(name.into(), value.into());
         self
     }
+
+    /// Makes its variables those of a package.
+    pub(crate) fn in_scope(mut self, package: &str) -> Self {
+        let vars = std::mem::take(&mut self.vars).into_iter();
+        self.vars = vars.map(|(name, value)| (format!("{package}/{name}"), value)).collect();
+        self
+    }
 }
 
 /// Who gets a message.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Audience {
+pub enum Audience {
     All,
     Except(PlayerId),
     One(PlayerId),
@@ -110,6 +118,8 @@ struct Object {
     source: Source,
     name: String,
     settings: NetworkObject,
+    /// Those that packages add, by their types, with all of their fields.
+    components: HashMap<String, Value>,
     owner: PlayerId,
     /// In the world. The scale of it is only what the colliders were made with.
     pose: Pose,
@@ -150,6 +160,7 @@ struct Planned {
     pose: Pose,
     scale: Vec3,
     network: Option<NetworkObject>,
+    components: HashMap<String, Value>,
     /// The networked object that it is or that it is in, by its id in the file.
     inside: Option<String>,
     rigidbody: Option<Rigidbody>,
@@ -164,7 +175,8 @@ struct Planned {
 /// Objects have numbers that are never used again. It is no error to use one that is gone: changes
 /// do nothing, and what is asked about it is zero or [`Value::Null`].
 pub struct World {
-    public: PathBuf,
+    files: Files,
+    types: ComponentTypes,
     scene: String,
     player_prefab: Option<String>,
     physics: Physics,
@@ -182,10 +194,12 @@ pub struct World {
 }
 
 impl World {
-    pub(crate) fn new(config: &Config) -> Result<Self> {
-        let file = SceneFile::load(&config.public, &config.scene)?;
+    pub(crate) fn new(config: &Config, types: ComponentTypes) -> Result<Self> {
+        let files = Files::new(config);
+        let file = SceneFile::load(&files, &config.scene)?;
         let mut world = Self {
-            public: config.public.clone(),
+            files,
+            types,
             scene: config.scene.clone(),
             player_prefab: config.player_prefab.clone(),
             physics: Physics::new(file.settings.gravity),
@@ -248,7 +262,7 @@ impl World {
         let file = match self.prefabs.get(path) {
             Some(file) => file.clone(),
             None => {
-                let file = Arc::new(SceneFile::load(&self.public, path)?);
+                let file = Arc::new(SceneFile::load(&self.files, path)?);
                 self.prefabs.insert(path.clone(), file.clone());
                 file
             }
@@ -342,6 +356,21 @@ impl World {
             Source::Prefab(path) => Some(path),
             Source::Scene(_) => None,
         }
+    }
+
+    /// The object with this id in the scene file, which is what a field of the type `entity` has. None if
+    /// it is not networked, or gone.
+    pub fn scene_object(&self, scene_id: &str) -> Option<ObjectId> {
+        let is_it = |object: &Object| matches!(&object.source, Source::Scene(id) if id == scene_id);
+        let mut objects = self.objects.iter();
+        objects.find(|(_, o)| is_it(o)).map(|(&id, _)| id)
+    }
+
+    /// What a component of a package has in its fields in Easel, with the defaults of those that were
+    /// left alone: `world.component(id, "inventory:container")`. None if the object does not have it, or
+    /// it is switched off there. It stays as it was in the file, whatever happens in the game.
+    pub fn component(&self, id: ObjectId, kind: &str) -> Option<&Value> {
+        self.objects.get(&id)?.components.get(kind)
     }
 
     pub fn behaviour(&self, id: ObjectId) -> &str {
@@ -575,6 +604,17 @@ impl World {
             if let Some(root) = &inside {
                 roots.insert(&object.id, root.clone());
             }
+            let components = if network.is_some() {
+                self.types.read(&object.name, &object.components)
+            } else {
+                if let Some(kind) = self.types.needs_network(&object.components) {
+                    eprintln!(
+                        "\"{}\" has the component \"{kind}\" but is no Network Object, so the server leaves it out",
+                        object.name
+                    );
+                }
+                HashMap::new()
+            };
             let collider = object.collider()?;
             let geometry = match collider {
                 Some(Collider {
@@ -589,6 +629,7 @@ impl World {
                 pose: poses[&object.id],
                 scale: object.pose()?.scale,
                 network,
+                components,
                 inside,
                 rigidbody: object.component("rigidbody")?,
                 collider,
@@ -605,7 +646,7 @@ impl World {
         if let Some(geometry) = self.meshes.get(&mesh) {
             return Some(geometry.clone());
         }
-        match Geometry::load(&self.public, &mesh) {
+        match Geometry::load(&self.files, &mesh) {
             Ok(geometry) => {
                 let geometry = Arc::new(geometry);
                 self.meshes.insert(mesh, geometry.clone());
@@ -640,6 +681,7 @@ impl World {
                     source: source(&part.id),
                     name: part.name.clone(),
                     settings,
+                    components: part.components,
                     owner,
                     pose: part.pose,
                     scale: part.scale,

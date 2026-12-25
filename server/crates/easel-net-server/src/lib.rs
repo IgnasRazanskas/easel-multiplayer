@@ -26,20 +26,12 @@
 
 mod app;
 mod companion;
-mod config;
-mod mesh;
-mod physics;
-mod scene;
 mod server;
-mod world;
 
 pub use app::App;
-pub use config::Config;
-pub use easel_net::{
-    json, math, transport, Authority, ObjectId, PlayerId, PlayerInfo, Relay, Result,
-    ServerTransport, Value,
+pub use easel_net::{transport, Relay, ServerTransport};
+pub use easel_net_core::{
+    json, math, Authority, Behaviour, Component, Config, Game, ObjectId, Package, Packages,
+    PlayerId, PlayerInfo, Pose, RayHit, Result, Scope, Spawn, System, Value, World, TICK_RATE,
 };
-pub use physics::TICK_RATE;
-pub use scene::Pose;
-pub use server::{Behaviour, Game, Server};
-pub use world::{RayHit, Spawn, World};
+pub use server::Server;

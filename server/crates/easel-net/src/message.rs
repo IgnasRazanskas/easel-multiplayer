@@ -104,6 +104,9 @@ pub enum ServerMessage {
         scene: String,
         time: f64,
         players: Vec<PlayerInfo>,
+        /// The packages that have code on the server. Only that code sets their variables.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        packages: Vec<String>,
     },
     /// The game cannot join, or has to leave. The connection closes after it.
     Reject {

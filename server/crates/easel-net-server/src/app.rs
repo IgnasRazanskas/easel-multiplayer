@@ -1,8 +1,8 @@
 use crate::companion::{self, CompanionOptions};
-use crate::config::Config;
-use crate::server::{Behaviour, Code, Game, Server};
+use crate::server::Server;
 use easel_net::websocket::WebSocketServer;
 use easel_net::{ClientTransport, Relay, Result, ServerTransport};
+use easel_net_core::{Behaviour, Code, Config, Game, Packages};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -18,6 +18,8 @@ Options:
   --config <file>        The settings. Default: server.json here or next to this program
   --public <folder>      The folder with scenes and prefabs
   --scene <path>         The scene, below that folder
+  --package <name>=<folder>
+                         Where a package that scenes use prefabs or meshes of is
   --max-players <count>
   --listen <address>     Such as 0.0.0.0:7777
   --relay <name>         Also let players join over a relay, such as steam
@@ -62,6 +64,7 @@ struct Arguments {
     config: Option<PathBuf>,
     public: Option<PathBuf>,
     scene: Option<String>,
+    packages: Vec<(String, PathBuf)>,
     max_players: Option<usize>,
     listen: Option<String>,
     relay: Option<String>,
@@ -69,16 +72,20 @@ struct Arguments {
 }
 
 impl App {
+    /// Has the code of the packages of the game, which is in the crate `easel-packages`.
+    ///
     /// * `make` - Makes the [`Game`]. Every server gets a new one.
     pub fn new<G: Game + 'static>(make: impl Fn() -> G + Send + Sync + 'static) -> Self {
-        let make = move || -> Box<dyn Game> { Box::new(make()) };
         Self {
-            code: Code {
-                game: Arc::new(make),
-                behaviours: HashMap::new(),
-            },
+            code: Code::new(make, easel_packages::packages()),
             relays: HashMap::new(),
         }
+    }
+
+    /// Uses these packages instead of those of the game, for tests.
+    pub fn packages(mut self, packages: Packages) -> Self {
+        self.code.set_packages(packages);
+        self
     }
 
     /// Adds the code of objects whose Network Object has this behaviour. Each gets its own.
@@ -87,10 +94,7 @@ impl App {
         name: &str,
         make: impl Fn() -> B + Send + Sync + 'static,
     ) -> Self {
-        let make = move || -> Box<dyn Behaviour> { Box::new(make()) };
-        self.code
-            .behaviours
-            .insert(name.to_string(), Arc::new(make));
+        self.code.add_behaviour(name, make);
         self
     }
 
@@ -158,6 +162,10 @@ impl App {
             return Ok(());
         }
         let config = load_config(&arguments)?;
+        let packages = self.code.packages().titles();
+        if !packages.is_empty() {
+            println!("With the code of {}", packages.join(", "));
+        }
         if arguments.is_companion {
             return companion::run(self, config, arguments.companion);
         }
@@ -191,6 +199,13 @@ fn parse(mut arguments: impl Iterator<Item = String>) -> Result<Arguments> {
             "--config" => parsed.config = Some(value()?.into()),
             "--public" => parsed.public = Some(value()?.into()),
             "--scene" => parsed.scene = Some(value()?),
+            "--package" => {
+                let text = value()?;
+                let (name, folder) = text
+                    .split_once('=')
+                    .ok_or_else(|| format!("--package cannot be {text}: write <name>=<folder>"))?;
+                parsed.packages.push((name.to_string(), folder.into()));
+            }
             "--max-players" => parsed.max_players = Some(number(&argument, &value()?)?),
             "--listen" => parsed.listen = Some(value()?),
             "--relay" => parsed.relay = Some(value()?),
@@ -221,6 +236,7 @@ fn load_config(arguments: &Arguments) -> Result<Config> {
     if let Some(scene) = &arguments.scene {
         config.scene = scene.clone();
     }
+    config.packages.extend(arguments.packages.iter().cloned());
     if let Some(count) = arguments.max_players {
         config.max_players = count;
     }
@@ -255,6 +271,11 @@ mod tests {
         assert_eq!(parsed.scene.as_deref(), Some("scenes/Arena.scene.json"));
         assert_eq!(parsed.max_players, Some(4));
         assert!(!parsed.is_companion);
+
+        let parsed = parse_all(&["--package", "tween=C:/My Packages/a=b"]).unwrap();
+        let folder = PathBuf::from("C:/My Packages/a=b");
+        assert_eq!(parsed.packages, [("tween".to_string(), folder)]);
+        assert!(parse_all(&["--package", "tween"]).is_err());
 
         let parsed = parse_all(&["companion", "--port", "7000", "--exit-with-parent"]).unwrap();
         assert!(parsed.is_companion && parsed.companion.is_child);

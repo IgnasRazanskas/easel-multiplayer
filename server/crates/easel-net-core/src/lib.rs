@@ -1,0 +1,51 @@
+//! The world of a game on a server, and the code that changes it. It reads the scenes and prefabs of
+//! the project and simulates them with Rapier. How players are connected is not in here, but in
+//! `easel-net-server`.
+//!
+//! Games use all of this through `easel-net-server`. The server code of a package uses this crate, and
+//! starts with a function that says what it adds:
+//!
+//! ```
+//! use easel_net_core::{Component, ObjectId, Package, PlayerId, Scope, Value};
+//!
+//! pub fn register(package: &mut Package) {
+//!     package.component("doors:door", || Door { is_open: false });
+//! }
+//!
+//! struct Door {
+//!     is_open: bool,
+//! }
+//!
+//! impl Component for Door {
+//!     /// A script called `entity.network.scope('doors').call('push')`.
+//!     fn rpc(&mut self, world: &mut Scope, id: ObjectId, _from: PlayerId, name: &str, _: &Value) {
+//!         if name == "push" {
+//!             self.is_open = !self.is_open;
+//!             world.set_var(id, "isOpen", self.is_open); // doors/isOpen, whatever others call theirs
+//!         }
+//!     }
+//! }
+//! ```
+
+mod code;
+mod config;
+mod files;
+mod mesh;
+mod packages;
+mod physics;
+mod scene;
+mod scope;
+mod simulation;
+mod world;
+
+pub use code::{Behaviour, Code, Component, Game, System};
+pub use config::Config;
+pub use easel_net::{
+    json, math, Authority, Error, ObjectId, PlayerId, PlayerInfo, Result, Value, Vars,
+};
+pub use packages::{Package, Packages};
+pub use physics::{RayHit, STEP, TICK_RATE};
+pub use scene::Pose;
+pub use scope::Scope;
+pub use simulation::Simulation;
+pub use world::{Audience, Spawn, World};

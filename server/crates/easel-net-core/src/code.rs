@@ -1,0 +1,161 @@
+use crate::packages::Packages;
+use crate::scope::Scope;
+use crate::world::World;
+use easel_net::{ObjectId, PlayerId, Value};
+use std::collections::HashMap;
+use std::sync::Arc;
+
+/// The rules of a game: what is not about one object. Everything is optional.
+#[allow(unused_variables)]
+pub trait Game {
+    /// The scene is there, and nobody has joined yet.
+    fn start(&mut self, world: &mut World) {}
+
+    /// Runs 60 times a second, before physics.
+    fn tick(&mut self, world: &mut World, dt: f32) {}
+
+    /// Says whether someone may join. The error is shown to them.
+    ///
+    /// * `data` - What their game gave `network.connect`, such as a password.
+    fn accept(&mut self, world: &World, name: &str, data: &Value) -> Result<(), String> {
+        Ok(())
+    }
+
+    /// A player is in the game. By default they get the `playerPrefab` of `server.json`.
+    fn joined(&mut self, world: &mut World, player: PlayerId) {
+        if world.has_player_prefab() {
+            if let Err(error) = world.spawn_player(player) {
+                eprintln!("Player {player} has no character: {error}");
+            }
+        }
+    }
+
+    /// A player is about to go, along with the prefabs they own.
+    fn left(&mut self, world: &mut World, player: PlayerId) {}
+
+    /// A game called `app.network.call(name, args)`. Do not trust what is in it.
+    fn rpc(&mut self, world: &mut World, from: PlayerId, name: &str, args: &Value) {}
+}
+
+/// What one networked object does. The server makes one for every object whose Network Object names
+/// it as its behaviour, so its fields are the state of that object. Everything is optional.
+#[allow(unused_variables)]
+pub trait Behaviour {
+    /// It was spawned, or the server started with it in the scene.
+    fn spawned(&mut self, world: &mut World, id: ObjectId) {}
+
+    /// Runs 60 times a second, before physics.
+    fn tick(&mut self, world: &mut World, id: ObjectId, dt: f32) {}
+
+    /// A game called `entity.network.call(name, args)`. Any player can do that for any object, so
+    /// compare `from` with [`World::owner`] where that matters.
+    fn rpc(&mut self, world: &mut World, id: ObjectId, from: PlayerId, name: &str, args: &Value) {}
+
+    /// Its collider began to touch another, or one of them is a trigger that the other entered.
+    ///
+    /// * `other` - 0 for scenery.
+    fn touched(&mut self, world: &mut World, id: ObjectId, other: ObjectId, is_trigger: bool) {}
+
+    /// They no longer touch. Not called when one of them was despawned.
+    fn released(&mut self, world: &mut World, id: ObjectId, other: ObjectId, is_trigger: bool) {}
+
+    /// It belongs to someone else now. [`World::owner`] is the new owner.
+    fn owner_changed(&mut self, world: &mut World, id: ObjectId, old: PlayerId) {}
+
+    /// It is gone from the world already.
+    fn despawned(&mut self, world: &mut World, id: ObjectId) {}
+}
+
+/// What a component of a package does on the server. The server makes one for every networked object
+/// that has the component, so its fields are the state of it. It is like a [`Behaviour`], which stays
+/// free for the game, but its variables and calls are those of the package: see [`Scope`].
+///
+/// Everything is optional. [`World::component`] tells what the component has in its fields in Easel.
+#[allow(unused_variables)]
+pub trait Component {
+    /// Its object was spawned, or the server started with it in the scene.
+    fn spawned(&mut self, world: &mut Scope, id: ObjectId) {}
+
+    /// Runs 60 times a second, before the code of the game and physics.
+    fn tick(&mut self, world: &mut Scope, id: ObjectId, dt: f32) {}
+
+    /// A game called `entity.network.scope(<package>).call(name, args)`. Any player can do that for any
+    /// object, so compare `from` with [`World::owner`] where that matters, and do not trust `args`.
+    fn rpc(&mut self, world: &mut Scope, id: ObjectId, from: PlayerId, name: &str, args: &Value) {}
+
+    /// The collider of its object began to touch another, or one of them is a trigger that the other
+    /// entered.
+    ///
+    /// * `other` - 0 for scenery.
+    fn touched(&mut self, world: &mut Scope, id: ObjectId, other: ObjectId, is_trigger: bool) {}
+
+    /// They no longer touch. Not called when one of them was despawned.
+    fn released(&mut self, world: &mut Scope, id: ObjectId, other: ObjectId, is_trigger: bool) {}
+
+    /// Its object belongs to someone else now. [`World::owner`] is the new owner.
+    fn owner_changed(&mut self, world: &mut Scope, id: ObjectId, old: PlayerId) {}
+
+    /// Its object is gone from the world already.
+    fn despawned(&mut self, world: &mut Scope, id: ObjectId) {}
+}
+
+/// What a package does on the server that is not about one object. The server has one of it. Everything
+/// is optional, and runs before the same function of the [`Game`].
+#[allow(unused_variables)]
+pub trait System {
+    /// The scene is there, and nobody has joined yet.
+    fn start(&mut self, world: &mut Scope) {}
+
+    /// Runs 60 times a second, before physics.
+    fn tick(&mut self, world: &mut Scope, dt: f32) {}
+
+    /// A player is in the game, but does not have their character yet.
+    fn joined(&mut self, world: &mut Scope, player: PlayerId) {}
+
+    /// A player is about to go, along with the prefabs they own.
+    fn left(&mut self, world: &mut Scope, player: PlayerId) {}
+
+    /// A game called `app.network.scope(<package>).call(name, args)`. Do not trust what is in it.
+    fn rpc(&mut self, world: &mut Scope, from: PlayerId, name: &str, args: &Value) {}
+}
+
+pub(crate) type Make<T> = Arc<dyn Fn() -> Box<T> + Send + Sync>;
+
+/// Makes the code of a game and its packages, for each server that runs them.
+#[derive(Clone)]
+pub struct Code {
+    pub(crate) game: Make<dyn Game>,
+    pub(crate) behaviours: HashMap<String, Make<dyn Behaviour>>,
+    pub(crate) packages: Packages,
+}
+
+impl Code {
+    pub fn new<G: Game + 'static>(
+        make: impl Fn() -> G + Send + Sync + 'static,
+        packages: Packages,
+    ) -> Self {
+        Self {
+            game: Arc::new(move || Box::new(make())),
+            behaviours: HashMap::new(),
+            packages,
+        }
+    }
+
+    /// Adds the code of objects whose Network Object has this behaviour.
+    pub fn add_behaviour<B: Behaviour + 'static>(
+        &mut self,
+        name: &str,
+        make: impl Fn() -> B + Send + Sync + 'static,
+    ) {
+        self.behaviours
+            .insert(name.to_string(), Arc::new(move || Box::new(make())));
+    }
+
+    pub fn set_packages(&mut self, packages: Packages) {
+        self.packages = packages;
+    }
+
+    pub fn packages(&self) -> &Packages {
+        &self.packages
+    }
+}

@@ -1,0 +1,14 @@
+[package]
+name = "easel-net-core"
+description = "The world of an Easel game without a network: scenes, physics, and the code of the game and its packages."
+version = "1.0.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+# Without its connections, so that this also compiles for the web.
+easel-net = { path = "../easel-net", version = "1.0", default-features = false }
+serde = { version = "1.0.183", features = ["derive"] }
+serde_json = "1"
+# The engine that games have as @dimforge/rapier3d-compat. Only physics.rs uses it.
+rapier3d = "0.30"
