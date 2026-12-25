@@ -235,6 +235,7 @@ does the same with the tool `easel_net_add_server` of this package:
 ```text
 server/
   Cargo.toml            The program
+  Cargo.lock            The versions of the crates that it uses
   server.json           Settings
   src/main.rs           The code of this game
   crates/easel-net/     Packets, and how they travel
@@ -354,8 +355,9 @@ Other options are `--config <file>`, `--public <folder>`, `--scene <path>`, `--m
 
 Other fields are an error. `server.json` is looked for in the current folder, then next to the program.
 
-The first build writes `Cargo.lock`, with the exact versions of all crates that the server uses. Commit it, so that everyone builds
-the same server, and a new version of a crate somewhere else cannot break yours. `target/` is not for version control.
+`Cargo.lock` has the exact versions of all crates that the server uses. A new server comes with those that were tested together, and
+an older one got its own from the first build. Commit it, so that everyone builds the same server, and a new version of a crate somewhere
+else cannot break yours. `target/` is not for version control.
 
 ### What the server simulates
 
@@ -667,7 +669,7 @@ same: scenery needs none, and a Collider without one is an obstacle on the serve
 - Convex Hull and Triangle Mesh colliders of a built-in Torus: the server cannot make them. Those of a built-in Sphere and Cone have a
   few more sides on the server, 20 instead of 16 and 18. Colliders of children turned inside of unevenly scaled parents differ too.
 - Variables that only one player gets. Packages and the game cannot hide anything from the others.
-- The server uses the `rapier3d` crate 0.30, and games a newer release of the same engine for
+- The server uses exactly version 0.30.1 of the `rapier3d` crate, and games a newer release of the same engine for
   JavaScript. Both obey the same settings, but do not simulate bit by bit alike, which does not matter
   as only one of them simulates each object.
 - Transports other than WebSocket and Steam, such as WebTransport or WebRTC. You can [write one](#extending-it).

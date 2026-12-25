@@ -10,7 +10,14 @@ const CRATE = 'server/crates/easel-net/Cargo.toml';
 
 beforeEach(() => {
   fake = new FakeEasel();
-  for (const path of ['Cargo.toml', 'README.md', 'server.json', 'src/main.rs', 'gitignore']) {
+  for (const path of [
+    'Cargo.toml',
+    'Cargo.lock',
+    'README.md',
+    'server.json',
+    'src/main.rs',
+    'gitignore',
+  ]) {
     fake.own.set(`server/${path}`, `new ${path}`);
   }
   fake.own.set(CRATE, 'new crate');
@@ -119,6 +126,7 @@ it('adds a server, and later replaces only the crates', async () => {
   await click('add-server');
   expect(Object.fromEntries(fake.project)).toEqual({
     'server/Cargo.toml': 'new Cargo.toml',
+    'server/Cargo.lock': 'new Cargo.lock',
     'server/README.md': 'new README.md',
     'server/server.json': 'new server.json',
     'server/src/main.rs': 'new src/main.rs',

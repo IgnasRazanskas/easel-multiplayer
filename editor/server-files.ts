@@ -9,6 +9,8 @@ export const LIST_FILE = `${CRATES}/easel-packages/packages.json`;
 /** What a new server gets once, as the files are called in this package and in the project. */
 const OWN_FILES = [
   ['Cargo.toml', 'Cargo.toml'],
+  // The versions of all crates that were tested together.
+  ['Cargo.lock', 'Cargo.lock'],
   ['README.md', 'README.md'],
   ['server.json', 'server.json'],
   ['src/main.rs', 'src/main.rs'],
