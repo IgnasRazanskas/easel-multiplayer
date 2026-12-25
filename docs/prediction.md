@@ -92,7 +92,8 @@ the server runs, or be spawned by it. Objects without a Network Object that move
 | Other characters, predicted or not                         | They are soft: they go through each other slowly, and are pushed apart. As walls, they would stop a player at a place where the other is not anymore |
 
 Only the server moves crates, so the crate itself starts to move after the latency. A crate goes no faster than who pushes it, and
-who stands on one rides along, but not when `teleport` puts it elsewhere.
+who stands on one rides along, but not when `teleport` puts it elsewhere. A character that server code moves with `move_character`
+stops at a predicted one, and goes through if it is already in that.
 
 A lift or platform moves with any force. A crate that it squeezes against something jumps away, over a wall as well. Leave
 no narrow gaps where crates can get between the two, and let the server put crates back that fell out of the map.

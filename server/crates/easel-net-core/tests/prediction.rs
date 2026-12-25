@@ -285,6 +285,17 @@ fn is_not_thrown_by_a_character_that_walks_by() {
 }
 
 #[test]
+fn a_character_without_prediction_is_not_stuck_in_one_with() {
+    for x in [-15.0, -14.5, -14.0] {
+        let mut test = Test::new([x, 1.0, -15.0]);
+        let walker = test.server.world().find("Walker").unwrap();
+        test.run(60, 0, &Value::Null, |_| false);
+        let at = test.server.world().position(walker);
+        assert!(at[0] > -11.0, "{at:?} beside {x}");
+    }
+}
+
+#[test]
 fn predicted_players_push_each_other_apart_and_are_no_walls() {
     let mut test = Test::new([0.0, 1.2, 0.0]);
     test.server.add_player(PlayerInfo {

@@ -6,7 +6,10 @@ use crate::scene::{BodyType, Character, Collider, Joint, JointType, Pose, Rigidb
 use easel_net::math::{add, dot, inverse, length, mul, normalize, scale, turn, Quat, Vec3};
 use easel_net::ObjectId;
 use rapier3d::control::{CharacterAutostep, CharacterLength, KinematicCharacterController};
+use rapier3d::geometry;
 use rapier3d::na::{Quaternion, Translation3, Unit, UnitQuaternion};
+use rapier3d::parry::bounding_volume::BoundingVolume;
+use rapier3d::parry::query;
 use rapier3d::prelude::*;
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -434,6 +437,13 @@ impl Physics {
         } else {
             [0.0, 1.0, 0.0]
         };
+        // Players move these, so they can be put into the ones that move here.
+        let others = self.entries.iter();
+        let others: Vec<_> = others
+            .filter(|(_, entry)| entry.is_remote && entry.character.is_some())
+            .filter_map(|(_, entry)| self.colliders.get(entry.collider?))
+            .map(|collider| (collider, collider.compute_aabb()))
+            .collect();
         for (&handle, entry) in &mut self.entries {
             let (Some(walker), Some(collider)) = (&mut entry.character, entry.collider) else {
                 continue;
@@ -448,10 +458,26 @@ impl Physics {
             let delta = add(walker.delta, scale(up, walker.vertical_speed * STEP));
             walker.delta = [0.0; 3];
             walker.controller.up = direction(up);
+            // In another one it could not move at all, so it goes through until it is out again.
+            let margin = match walker.controller.offset {
+                CharacterLength::Absolute(margin) => margin * 0.9,
+                CharacterLength::Relative(_) => 0.0,
+            };
+            let region = collider.compute_aabb().loosened(margin);
+            let around = others.iter().filter(|(other, aabb)| {
+                let (at, shape) = (collider.position(), collider.shape());
+                region.intersects(aabb)
+                    && query::distance(at, shape, other.position(), other.shape())
+                        .is_ok_and(|metres| metres < margin)
+            });
+            let around: Vec<_> = around.map(|(other, _)| other.parent()).collect();
+            let is_solid =
+                |_: ColliderHandle, other: &geometry::Collider| !around.contains(&other.parent());
             let filter = QueryFilter::new()
                 .exclude_rigid_body(handle)
                 .exclude_sensors()
-                .groups(collider.collision_groups());
+                .groups(collider.collision_groups())
+                .predicate(&is_solid);
             let queries = self.broad_phase.as_query_pipeline(
                 self.narrow_phase.query_dispatcher(),
                 &self.bodies,
