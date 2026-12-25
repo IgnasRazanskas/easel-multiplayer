@@ -1,6 +1,10 @@
 /** Tells the user what to do without Rust. */
 export const NEEDS_RUST = 'It needs Rust. Install it from rustup.rs, then try again.';
 
+/** What is said on systems that have no finished server. */
+export const NOT_READY =
+  'There is no ready-made server for this system. File ▸ Add Multiplayer Server… adds one in Rust, which is compiled on this computer.';
+
 /** So that what Cargo prints is plain text. */
 export const PLAIN_OUTPUT = {
   CARGO_TERM_COLOR: 'never',
@@ -17,6 +21,10 @@ export function findProblem(output: string): string {
   if (/failed to select a version for the requirement `easel-/.test(output)) {
     return 'A package needs newer crates of Multiplayer. File ▸ Add Multiplayer Server… updates them.';
   }
+  // The library of V8 looks for its files with paths that stay on one drive.
+  if (/custom build command for `v8[\s\S]*Failed to create symlink/.test(output)) {
+    return 'This server runs scripts, and Rust can only build that for a project on another drive than Rust itself if Windows lets it make links. Turn on Developer Mode in the settings of Windows, then try again.';
+  }
   const lines = output.split(/\r?\n/).map((line) => line.trimEnd());
   // Cargo says this last before the server itself starts to print.
   const started = lines.findIndex((line) => /^\s+Running `/.test(line));
@@ -27,6 +35,12 @@ export function findProblem(output: string): string {
           .slice(started + 1)
           .findLast((line) => line && !/^(note:|error: process didn't exit)/.test(line));
   return problem ?? 'It ended by itself.';
+}
+
+/** The last thing that a finished server said before it ended by itself. */
+export function lastWords(output: string): string {
+  const lines = output.split(/\r?\n/).map((line) => line.trim());
+  return lines.findLast((line) => line && !line.startsWith('note:')) ?? 'It ended by itself.';
 }
 
 /** What is wrong, and where in the code if Rust says so. */

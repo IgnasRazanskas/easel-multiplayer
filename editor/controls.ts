@@ -1,36 +1,46 @@
 import type { Easel } from './easel';
 import { GameServer, type GameServerState } from './game-server';
-import { buildMovement } from './movement';
-import { hasServer } from './server-files';
+import { prepareMovement } from './movement';
+import type { System } from './ready-server';
+import { serverKind, type ServerKind } from './server-files';
 import type { ServerPackages } from './server-packages';
 
 const NO_SERVER =
   'This project has no multiplayer server. File ▸ Add Multiplayer Server… adds one.';
 const NO_OUTPUT = 'The server has not printed anything yet.';
+/** Remembers that the user does not want Play to start the server. */
+const IS_OFF = 'server-off';
 
 export interface ServerControls {
-  /** Whether the project has a server, as far as it is known. */
-  readonly exists: boolean;
+  /** What server the project has, as far as it is known. */
+  readonly kind: ServerKind | null;
   /** Call when a server may have been added to the project, or removed from it. */
   refresh(): Promise<void>;
 }
 
 /**
  * The two buttons next to Play: one starts and stops the server, the other opens the console with what
- * it prints. They are hidden while the project has no server.
- * @param onExists Called when the project has a server now, or none anymore.
+ * it prints. They are hidden while the project has no server. Play starts it too.
+ * @param system Which of the finished servers this computer can run. Null for none.
+ * @param onKind Called when the project has another server now, or none anymore.
  */
 export function addServerControls(
   easel: Easel,
   packages: ServerPackages,
-  onExists: (exists: boolean) => void,
+  system: System | null,
+  onKind: (kind: ServerKind | null) => void,
 ): ServerControls {
-  let exists = false;
+  let kind: ServerKind | null = null;
+  /** Whether it goes on when nobody plays anymore, because the user started it. */
+  let isKept = true;
+  /** What tells the Play window that waits what is going on. */
+  let tellPlay: ((step: string) => void) | null = null;
   /** Whether a click is being handled. Others are ignored meanwhile. */
   let isBusy = false;
+  const isOff = (): boolean => easel.storage.get(IS_OFF, false);
 
   const output = easel.consoles.add({ id: 'server', title: 'Server Console', empty: NO_SERVER });
-  const server = new GameServer(easel, packages, output, (before) => {
+  const server = new GameServer(easel, packages, system, output, (before) => {
     tell(before);
     update();
   });
@@ -40,6 +50,8 @@ export function addServerControls(
       if (isBusy) return;
       const isStart = server.state.status === 'stopped';
       isBusy = true;
+      isKept = true;
+      easel.storage.set(IS_OFF, isStart ? undefined : true);
       update();
       try {
         await (isStart ? server.start() : server.stop());
@@ -59,8 +71,10 @@ export function addServerControls(
   });
 
   const tell = (before: GameServerState): void => {
-    const { status, port, problem } = server.state;
-    if (before.status === 'starting' && status === 'running') {
+    const { status, step, port, problem } = server.state;
+    if (step !== null) tellPlay?.(step);
+    // Play starts it each time, and what it waits for is in its window.
+    if (tellPlay === null && before.status === 'starting' && status === 'running') {
       easel.notify(`The server is running on port ${port}.`);
     }
     if (before.status !== 'stopped' && problem !== null) {
@@ -68,23 +82,28 @@ export function addServerControls(
     }
   };
   const update = (): void => {
-    const { status, port, problem } = server.state;
+    const { status, step, port, problem } = server.state;
     const isOn = status !== 'stopped';
     toggle.title = isOn ? 'Stop Server' : 'Start Server';
     toggle.tip = {
-      stopped: 'It runs the scene that server/server.json names, as it was saved.',
-      starting: 'It is being built, which takes a few minutes the first time.',
+      stopped: isOff()
+        ? 'Play does not start it, because you stopped it.'
+        : 'Play starts it by itself, with the scene that server/server.json names.',
+      starting:
+        kind === 'rust'
+          ? 'It is being built, which takes a few minutes the first time.'
+          : `It is ${step}`,
       running: `It is running on port ${port}.`,
     }[status];
     toggle.isActive = isOn;
     toggle.isBusy = isBusy || status === 'starting';
-    toggle.isHidden = show.isHidden = !exists && !isOn;
-    output.inPlay = exists;
-    output.empty = exists || isOn ? NO_OUTPUT : NO_SERVER;
+    toggle.isHidden = show.isHidden = !kind && !isOn;
+    output.inPlay = kind !== null;
+    output.empty = kind || isOn ? NO_OUTPUT : NO_SERVER;
     output.problem = problem;
     output.status = {
-      stopped: problem === null ? 'not running' : `stopped: ${problem}`,
-      starting: 'being built…',
+      stopped: problem !== null ? `stopped: ${problem}` : isOff() ? 'turned off' : 'not running',
+      starting: step,
       running: `running on port ${port}`,
     }[status];
   };
@@ -92,45 +111,55 @@ export function addServerControls(
 
   // Before the game connects, so that the server has the scenes and the code of now.
   easel.play.before(async ({ message, signal }) => {
-    const { isStarted } = server;
-    if (isStarted) {
-      message('Waiting for the server to be built…\nThe console below shows what it prints.');
-    }
-    // It goes on being built if the user does not want to wait.
+    const isWanted = kind !== null && !isOff();
+    // It goes on if the user does not want to wait.
     const skipped = new Promise<void>((resolve) => {
       signal.addEventListener('abort', () => resolve(), { once: true });
     });
-    const onBuild = (): void => {
-      if (!isStarted) message('Building the Predicted Movement…\nThe first time takes a minute.');
-    };
-    const { signal: always } = new AbortController();
-    const movement = buildMovement(easel, packages, { signal: always, onBuild }).then(
-      (notes) => {
-        // The server prints them too.
-        if (!isStarted) for (const note of notes) output.write(`${note}\n`);
-      },
-      (error: unknown) => {
-        const reason = error instanceof Error ? error.message : String(error);
-        easel.notify(`${reason} Characters are not predicted.`);
-      },
-    );
-    await Promise.race([Promise.all([server.restart(), movement]), skipped]);
+    const parts = [prepareWalking(isWanted ? () => undefined : message)];
+    if (isWanted) {
+      if (server.state.status === 'stopped') isKept = false;
+      tellPlay = (step) =>
+        message(`The server is ${step}\nThe console below shows what it prints.`);
+      parts.push(server.restart());
+    }
+    await Promise.race([Promise.all(parts), skipped]);
+    tellPlay = null;
   });
+  easel.play.onStop(() => {
+    if (!isKept) server.stop().catch((error: unknown) => console.error(error));
+  });
+
+  /** Predicted characters need a file, also in games that are played alone. */
+  const prepareWalking = async (message: (text: string) => void): Promise<void> => {
+    try {
+      const { signal } = new AbortController();
+      const notes = await prepareMovement(easel, packages, {
+        signal,
+        onBuild: () => message('Building the Predicted Movement…\nThe first time takes a minute.'),
+      });
+      // The server prints them too.
+      if (server.state.status === 'stopped') for (const note of notes) output.print(note);
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : String(error);
+      easel.notify(`${reason} Characters are not predicted.`);
+    }
+  };
 
   let isKnown = false;
   const refresh = async (): Promise<void> => {
-    const found = await hasServer(easel);
-    if (isKnown && found === exists) return;
+    const found = await serverKind(easel);
+    if (isKnown && found === kind) return;
     isKnown = true;
-    exists = found;
+    kind = found;
     update();
-    onExists(exists);
+    onKind(kind);
   };
   // It can run already when the window was loaded again.
   server.find().catch((error: unknown) => console.error(error));
   return {
-    get exists() {
-      return exists;
+    get kind() {
+      return kind;
     },
     refresh,
   };

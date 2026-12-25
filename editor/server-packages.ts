@@ -1,5 +1,5 @@
 import type { Easel, LinkedPackage } from './easel';
-import { CRATES, hasServer, LIST_FILE, SERVER } from './server-files';
+import { CRATES, LIST_FILE, SERVER, serverKind } from './server-files';
 
 /** How characters move that games predict. The game's own is a crate in this folder. */
 const OWN_MOVEMENT = `${SERVER}/movement`;
@@ -88,13 +88,25 @@ export class ServerPackages {
 }
 
 async function syncPackages(easel: Parts): Promise<SyncedPackages> {
-  if (!(await hasServer(easel))) return { notes: [], args: [] };
+  const kind = await serverKind(easel);
+  if (!kind) return { notes: [], args: [] };
   const linked = easel.packages.linked().filter(({ name }) => name !== easel.package.name);
+  const args = linked.flatMap(({ name, folder }) =>
+    folder === null ? [] : ['--package', `${name}=${folder}`],
+  );
   const found: { item: LinkedPackage; crates: string[] }[] = [];
   for (const item of linked) {
     if (!item.needs.includes(easel.package.name)) continue;
     const crates = item.folder === null ? [] : await cratesOf(easel, item);
     if (item.folder === null || crates.length > 0) found.push({ item, crates });
+  }
+  if (kind === 'ready') {
+    const lost = found.filter(({ crates }) => crates.length > 0);
+    const notes = lost.map(
+      ({ item }) =>
+        `${item.title} has code in Rust, which only a server in Rust can run. File ▸ Add Multiplayer Server… adds one.`,
+    );
+    return { notes, args };
   }
   if (!(await exists(easel, CORE))) {
     // It goes on working as it is, as long as no package needs more.
@@ -148,9 +160,6 @@ async function syncPackages(easel: Parts): Promise<SyncedPackages> {
     const files = await easel.files.list(`${CRATES}/${crate}`);
     if (files.length > 0) await easel.files.remove(`${CRATES}/${crate}`);
   }
-  const args = linked.flatMap(({ name, folder }) =>
-    folder === null ? [] : ['--package', `${name}=${folder}`],
-  );
   return { notes, args };
 }
 

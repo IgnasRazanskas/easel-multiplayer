@@ -1,4 +1,4 @@
-import { beforeEach, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { findProblem } from '../editor/cargo';
 import { GameServer } from '../editor/game-server';
 import { FakeEasel, FakeProgram } from './fake-easel';
@@ -11,7 +11,7 @@ const sync = vi.fn(() => Promise.resolve({ notes: [] as string[], args: [] as st
 
 const make = (): GameServer => {
   const text = { write: (more: string) => void (output += more), clear: () => void (output = '') };
-  const made: GameServer = new GameServer(fake.easel, { sync }, text, () => {
+  const made: GameServer = new GameServer(fake.easel, { sync }, 'windows', text, () => {
     if (states.at(-1) !== made.state.status) states.push(made.state.status);
   });
   return made;
@@ -22,6 +22,7 @@ const started = (count: number): Promise<void> =>
 
 beforeEach(() => {
   fake = new FakeEasel();
+  fake.project.set('server/crates/easel-net/Cargo.toml', '');
   states = [];
   output = '';
   server = make();
@@ -40,19 +41,16 @@ it('runs Cargo until games can connect, and until it is stopped', async () => {
   latest().print('Compiling\nscenes/Main.scene.json is open ');
   expect(server.state.status).toBe('starting');
   latest().print('on port 7777\n');
-  expect(server.state).toEqual({ status: 'running', port: 7777, problem: null });
+  expect(server.state).toEqual({ status: 'running', step: null, port: 7777, problem: null });
   expect(output).toContain('Compiling');
 
   await server.stop();
   expect(latest().stop).toHaveBeenCalledOnce();
-  expect(server.state).toEqual({ status: 'stopped', port: null, problem: null });
+  expect(server.state).toEqual({ status: 'stopped', step: null, port: null, problem: null });
   expect(states).toEqual(['starting', 'running', 'stopped']);
 });
 
-it('runs anew on a restart, but only if it was started', async () => {
-  await server.restart();
-  expect(fake.start).not.toHaveBeenCalled();
-
+it('runs anew on a restart', async () => {
   await server.start();
   latest().print('first is open on port 1');
   const old = latest();
@@ -117,6 +115,111 @@ it('gets the code of packages first, and does not start without it', async () =>
   expect(fake.started).toHaveLength(1);
 });
 
+describe('without Rust code in the project', () => {
+  const program = '/packages/easel-net/ready/dist/windows/game-server.exe';
+  beforeEach(() => {
+    fake.found.clear();
+    fake.project.clear();
+    fake.project.set('server/server.json', '{}');
+    fake.makeReady(
+      'windows/game-server.exe',
+      'windows-steam/game-server.exe',
+      'windows-steam/a.dll',
+    );
+  });
+
+  it('runs the finished server with the rules of the scripts', async () => {
+    fake.rules = ['Chair'];
+    const folders = ['--package', 'inventory=/packages/inventory'];
+    sync.mockResolvedValueOnce({ notes: ['A note.'], args: folders });
+    await server.start();
+    expect(server.state).toMatchObject({ status: 'starting', step: 'starting…' });
+    const args = ['--with-companion', '--scripts', '/bundles/easel-net.js', ...folders];
+    expect(fake.start.mock.calls[0]![0]).toEqual({
+      ...{ id: 'server', command: program, folder: 'server', args },
+    });
+    const { entry, extends: base, without, mode } = fake.bundle.mock.calls[0]![0];
+    expect([entry, base, mode]).toEqual(['rules/server.js', 'NetworkScript', 'play']);
+    expect(without).toContain('@all');
+    latest().print('Cannot read scenes/A.scene.json\nnote: see the docs\n');
+    latest().end(1);
+    expect(server.state.problem).toBe('Cannot read scenes/A.scene.json');
+  });
+
+  it('takes the one with Steam if the settings have the number of the game', async () => {
+    await server.start();
+    expect(latest().isRunning).toBe(true);
+    expect(fake.start.mock.calls[0]![0]).toMatchObject({
+      command: program,
+      args: ['--with-companion'],
+    });
+    await server.stop();
+    fake.project.set('server/server.json', '{ "steamApp": 480 }');
+    await server.start();
+    expect(fake.start.mock.calls[1]![0].command).toBe(program.replace('windows', 'windows-steam'));
+    await server.stop();
+    fake.project.set('server/server.json', '{');
+    await expect(server.start()).rejects.toThrow('Cannot read server/server.json');
+  });
+
+  it('downloads it if this computer has none, and tells how far that is', async () => {
+    const steps: (string | null)[] = [];
+    const released = {
+      release: 'https://example.com/v1',
+      programs: { windows: { 'game-server.exe': { file: 'a.exe.gz', sha256: 'abc', size: 9 } } },
+    };
+    fake.own.clear();
+    fake.own.set('ready/programs.json', JSON.stringify(released));
+    vi.stubGlobal('fetch', (url: string) =>
+      Promise.resolve(new Response(fake.own.get(url.replace('own:', '')))),
+    );
+    fake.download.mockImplementationOnce(({ onProgress }) => {
+      onProgress!(0.456);
+      steps.push(server.state.step);
+      return Promise.resolve('/downloads/1');
+    });
+    await server.start();
+    expect(steps).toEqual(['being downloaded… 46%']);
+    expect(fake.download.mock.calls[0]![0].files).toEqual({
+      'game-server.exe': { url: 'https://example.com/v1/a.exe.gz', sha256: 'abc', size: 9 },
+    });
+    expect(fake.start.mock.calls[0]![0].command).toBe('/downloads/1/game-server.exe');
+    await server.stop();
+
+    fake.project.set('server/server.json', '{ "steamApp": 480 }');
+    await expect(server.start()).rejects.toThrow('has no ready-made server with Steam for Windows');
+    vi.unstubAllGlobals();
+  });
+});
+
+it('has a server in Rust run the rules of scripts too, if it can', async () => {
+  fake.rules = ['Chair'];
+  await server.start();
+  expect(output).toContain('It is older. File ▸ Add Multiplayer Server…');
+  expect(fake.start.mock.calls[0]![0].args).toEqual(['run']);
+  await server.stop();
+
+  fake.project
+    .set('server/crates/easel-net-scripts/Cargo.toml', '')
+    .set('server/Cargo.toml', '[features]\nsteam = []\n');
+  await server.start();
+  expect(output).toContain('“Rules in scripts”');
+  expect(fake.start.mock.calls[1]![0].args).toEqual(['run', '--', '--with-companion']);
+  await server.stop();
+
+  fake.project.set('server/Cargo.toml', '[features]\nscripts = ["dep:easel-net-scripts"]\n');
+  await server.start();
+  expect(output).toBe('');
+  const args = ['--with-companion', '--scripts', '/bundles/easel-net.js'];
+  expect(fake.start.mock.calls[2]![0].args).toEqual([
+    'run',
+    '--features',
+    'scripts',
+    '--',
+    ...args,
+  ]);
+});
+
 it('needs Rust', async () => {
   fake.found.clear();
   await expect(server.start()).rejects.toThrow('rustup.rs');
@@ -138,5 +241,8 @@ error: process didn't exit successfully: \`target\\debug\\game-server.exe\` (exi
   expect(findProblem('error: linker `link.exe` not found')).toContain('Visual Studio Build Tools');
   const old = `error: failed to select a version for the requirement \`easel-net-core = "^1.1"\``;
   expect(findProblem(old)).toContain('Add Multiplayer Server');
+  const link =
+    'error: failed to run custom build command for `v8 v158`\npanicked: Failed to create symlink';
+  expect(findProblem(link)).toContain('Developer Mode');
   expect(findProblem('')).toBe('It ended by itself.');
 });

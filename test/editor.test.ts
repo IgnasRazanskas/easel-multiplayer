@@ -1,4 +1,4 @@
-import { beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import instructions from '../ai/instructions.md?raw';
 import { activate } from '../editor/index';
 import { FakeEasel, type FakeProgram } from './fake-easel';
@@ -26,6 +26,8 @@ beforeEach(() => {
     Promise.resolve(new Response(fake.own.get(url.replace('own:', '')))),
   );
 });
+
+afterEach(() => void vi.unstubAllGlobals());
 
 it('shows the buttons, the console and the build step only for a project with a server', async () => {
   await activate(fake.easel);
@@ -96,21 +98,52 @@ it('says why the server could not start or ended, and shows what it printed', as
   expect(fake.notices).toEqual([]);
 });
 
-it('restarts a server that was started before each game, unless nobody waits', async () => {
+it('starts the server with each game, and stops it after the last one', async () => {
+  const start = { message: vi.fn(), signal: new AbortController().signal };
+  await activate(fake.easel);
+  await fake.beforePlay(start);
+  expect([fake.started, start.message.mock.calls]).toEqual([[], []]);
+
+  fake.project.set(CRATE, '');
+  fake.changed();
+  await vi.waitFor(() => expect(toggle().isHidden).toBe(false));
+  const play = async (count: number): Promise<void> => {
+    const waiting = fake.beforePlay(start);
+    await vi.waitFor(() => expect(fake.started).toHaveLength(count));
+    latest().print('x is open on port 1');
+    await waiting;
+  };
+  await play(1);
+  expect(fake.notices).toEqual([]);
+  await play(2);
+  fake.endPlay();
+  await vi.waitFor(() => expect(latest().isRunning).toBe(false));
+
+  // One that the user started goes on, and one that the user stopped stays off.
+  await click('server');
+  latest().print('x is open on port 1');
+  await play(4);
+  fake.endPlay();
+  await new Promise((done) => setTimeout(done, 10));
+  expect(latest().isRunning).toBe(true);
+  await click('server');
+  await fake.beforePlay(start);
+  expect(fake.started).toHaveLength(4);
+  expect(fake.console.status).toBe('turned off');
+});
+
+it('restarts the server before each game, unless nobody waits', async () => {
   fake.project.set(CRATE, '');
   await activate(fake.easel);
   const message = vi.fn();
   const stopping = new AbortController();
   const start = { message, signal: stopping.signal };
-  await fake.beforePlay(start);
-  expect(message).not.toHaveBeenCalled();
-
   await click('server');
   latest().print('x is open on port 1');
   let isReady = false;
   const waiting = Promise.resolve(fake.beforePlay(start)).then(() => (isReady = true));
   await vi.waitFor(() => expect(fake.started).toHaveLength(2));
-  expect(message.mock.calls[0]![0]).toContain('Waiting for the server');
+  expect(message.mock.calls.at(-1)![0]).toContain('The server is being built…');
   expect(isReady).toBe(false);
   latest().print('x is open on port 1');
   await waiting;
@@ -122,7 +155,32 @@ it('restarts a server that was started before each game, unless nobody waits', a
   expect(latest().isRunning).toBe(true);
 });
 
-it('adds a server, and later replaces only the crates', async () => {
+it('adds the settings of a server, and Rust code only for those who want it', async () => {
+  await activate(fake.easel);
+  await click('add-server');
+  expect(Object.fromEntries(fake.project)).toEqual({ 'server/server.json': 'new server.json' });
+  expect(fake.alerts.at(-1)![0]).toBe('Others can join this game now.');
+  expect(fake.confirm).not.toHaveBeenCalled();
+  await vi.waitFor(() => expect(toggle().isHidden).toBe(false));
+  expect(fake.steps).toHaveLength(1);
+
+  fake.project.set('server/server.json', 'mine');
+  fake.confirm.mockResolvedValueOnce(false);
+  await click('add-server');
+  expect(fake.project.size).toBe(1);
+  await click('add-server');
+  expect(fake.confirm).toHaveBeenLastCalledWith(
+    expect.stringContaining('Add Rust code'),
+    expect.objectContaining({ accept: 'Add Rust Code' }),
+  );
+  expect(fake.project.get('server/server.json')).toBe('mine');
+  expect(fake.project.get('server/src/main.rs')).toBe('new src/main.rs');
+  await vi.waitFor(() => expect(fake.steps[0]!.description).toContain('minutes'));
+  expect(fake.steps).toHaveLength(1);
+});
+
+it('writes a server in Rust where there is no finished one, and later replaces only the crates', async () => {
+  vi.stubGlobal('navigator', { platform: 'MacIntel' });
   await activate(fake.easel);
   await click('add-server');
   expect(Object.fromEntries(fake.project)).toEqual({
@@ -164,6 +222,7 @@ it('brings the server code of packages as soon as there is some', async () => {
   fake.own.set('server/crates/easel-packages/packages.json', '{}');
   fake.project.set(CRATE, 'too old');
   await activate(fake.easel);
+  await vi.waitFor(() => expect(toggle().isHidden).toBe(false));
   const about = fake.link('inventory', files, { title: 'Inventory' });
   fake.packagesChanged();
   await vi.waitFor(() => expect(fake.notices.at(-1)).toContain('Inventory has code'));
@@ -197,8 +256,11 @@ it('leaves a folder alone that is something else', async () => {
 it('lets the AI add a server, but never replace one', async () => {
   await activate(fake.easel);
   const [tool] = fake.tools;
-  const run = () => tool!.run({}, { signal: new AbortController().signal });
-  expect(await run()).toContain('Added server/');
+  const run = (input = {}) => tool!.run(input, { signal: new AbortController().signal });
+  expect(await run()).toContain('Added server/server.json');
+  expect(await run()).toContain('already');
+  expect(fake.project.has(CRATE)).toBe(false);
+  expect(await run({ rust: true })).toContain('Added a server in Rust');
   fake.project.set(CRATE, 'old');
   expect(await run()).toContain('already');
   expect(fake.project.get(CRATE)).toBe('old');

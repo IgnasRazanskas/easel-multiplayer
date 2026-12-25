@@ -2,6 +2,7 @@ import { beforeEach, expect, it, vi } from 'vitest';
 import type { Platform } from '../editor/build-server';
 import { addBuildStep, textsInJson, textsInRust } from '../editor/build-step';
 import type { BuildStart, BuiltGame, RunOptions, RunResult } from '../editor/easel';
+import { serverKind } from '../editor/server-files';
 import { ServerPackages } from '../editor/server-packages';
 import { FakeEasel } from './fake-easel';
 
@@ -36,7 +37,8 @@ const start = (changes: Partial<BuildStart> = {}): BuildStart => ({
 });
 /** Builds for a game with these files. */
 async function build(changes: Partial<BuildStart> = {}, platform: Platform = 'windows') {
-  addBuildStep(fake.easel, new ServerPackages(fake.easel), platform);
+  const kind = (await serverKind(fake.easel))!;
+  addBuildStep(fake.easel, new ServerPackages(fake.easel), kind, platform);
   const step = fake.steps.at(-1)!;
   await step.prepare!(start(changes));
   const needed = await step.needs!(start(changes));
@@ -58,6 +60,7 @@ beforeEach(() => {
     'server/server.json',
     '{ "scene": "scenes/Main.scene.json", "public": "../public" }',
   );
+  fake.project.set('server/crates/easel-net/Cargo.toml', '');
   fake.run.mockImplementation(compile);
   warnings = [];
   progress = [];
@@ -78,6 +81,60 @@ it('puts together what the server needs, for Windows and Linux', async () => {
   });
   expect(fake.steps[0]).toMatchObject({ id: 'server', folder: 'build/server', icon: 'server' });
   expect(fake.steps[0]!.description).toContain('Programs for Windows and Linux,');
+});
+
+it('takes the finished programs for a game without Rust code, with the rules of its scripts', async () => {
+  fake.project.delete('server/crates/easel-net/Cargo.toml');
+  fake.found.clear();
+  const names = ['windows/game-server.exe', 'linux/game-server'];
+  const withSteam = [
+    'windows-steam/game-server.exe',
+    'windows-steam/steam_api64.dll',
+    'linux-steam/game-server',
+  ];
+  fake.makeReady(...names, ...withSteam);
+  fake.rules = ['Chair'];
+  expect((await build({}, 'macos')).details).toBe('For Windows and Linux');
+  const dist = '/packages/easel-net/ready/dist';
+  expect(Object.fromEntries(written)).toEqual({
+    'game-server.exe': `${dist}/windows/game-server.exe`,
+    'game-server': `${dist}/linux/game-server`,
+    'scripts.js': 'code',
+    'scripts.js.map': 'map',
+    'server.json': '{\n  "scene": "scenes/Main.scene.json",\n  "public": "public"\n}\n',
+    'public/scenes/Main.scene.json': '/game/scenes/Main.scene.json',
+    'public/a.prefab.json': '/game/a.prefab.json',
+    'public/wall.mesh.glb': '/game/wall.mesh.glb',
+  });
+  expect(fake.bundle.mock.calls[0]![0].mode).toBe('build');
+  expect(fake.run).not.toHaveBeenCalled();
+  expect(fake.steps[0]!.description).not.toContain('minutes');
+
+  written.clear();
+  fake.rules = [];
+  fake.project.set('server/server.json', '{ "steamApp": 1234 }');
+  await build();
+  expect(written.get('game-server.exe')).toBe(`${dist}/windows-steam/game-server.exe`);
+  expect(written.get('steam_api64.dll')).toBe(`${dist}/windows-steam/steam_api64.dll`);
+  expect(written.has('scripts.js')).toBe(false);
+  expect(JSON.parse(written.get('server.json')!)).toEqual({ steamApp: 1234, public: 'public' });
+});
+
+it('compiles a server in Rust with what runs the rules of scripts, if it can', async () => {
+  fake.rules = ['Chair'];
+  await build();
+  expect(warnings).toEqual([expect.stringContaining('The rules in scripts do not run')]);
+  expect(fake.run.mock.calls[0]![0].args).not.toContain('--features');
+  expect(written.has('scripts.js')).toBe(false);
+
+  fake.run.mockClear();
+  fake.project
+    .set('server/crates/easel-net-scripts/Cargo.toml', '')
+    .set('server/Cargo.toml', 'scripts = []');
+  await build();
+  for (const [{ args }] of fake.run.mock.calls)
+    expect(args!.join(' ')).toContain('--features scripts');
+  expect(written.get('scripts.js')).toBe('code');
 });
 
 it('builds small programs only if asked to, with the C library in that for Windows', async () => {
@@ -158,7 +215,7 @@ it('checks the settings before it builds anything', async () => {
 
 /** What the step says about the files of the game while the user has it off. */
 function needsWhileOff() {
-  addBuildStep(fake.easel, new ServerPackages(fake.easel), 'windows');
+  addBuildStep(fake.easel, new ServerPackages(fake.easel), 'rust', 'windows');
   return fake.steps.at(-1)!.needs!(start());
 }
 

@@ -1,22 +1,16 @@
-Read the page `easel-net/multiplayer` before anything about multiplayer. Do not write your own WebSocket
-code or server.
+Read the page `easel-net/multiplayer` before anything about multiplayer, and `easel-net/scripts` before you write rules.
+Do not write your own WebSocket code or server.
 
-- The tool `easel_net_add_server` adds a Rust server in `server/`. The rules and the code of objects go in
-  `server/src/main.rs` and new modules next to it; leave `server/crates/` alone. Other packages have code there
-  too, so read their docs first. To write such a package, read `easel-net/server-code`.
+- Rules decide something for everyone: who gets a chair, damage, what spawns. Write them **once**, in scripts that extend `NetworkScript`, with
+  `@synced`, `@server`, `@all` and `@owner` in comments. They work alone, hosted and on a server. Never write a second version for single player.
+- The tool `easel_net_add_server` adds `server/server.json`. Play then starts the server by itself, with the saved scenes. Without
+  it, the game is played alone. Do not add Rust (`rust: true`) unless the user wants it: `easel-net/rust-server`.
 - Give objects that all players share a `network-object` component. Use authority `owner` for the
-  character of a player and `server` for the rest, and decide what matters, such as damage, on the server.
-- For a character that reacts at once and cannot be cheated with, use authority `server` and a Predicted
-  Movement (`"movement": "easel-net/walk"`), or for a movement of its own, the function `predictedUpdate` of a
-  script that extends `NetworkScript`. Read `easel-net/prediction` first. Lifts and doors that such characters
-  touch are Rust in `server/movement/`. Do not write or commit `public/easel-net/`: Play and builds make it.
-- In scripts, take input and move the camera only if `entity.network.isOwner`. State goes in variables,
-  and what happens once in calls. Names with that of a package in front, such as `inventory/slots`, belong
-  to that package. Never trust the arguments of a call on the server.
-- For players behind routers, use `host({ relay: 'steam' })` and `connect('steam://…')`. Nothing else
-  changes for Steam.
-- `play` does not start the server, but restarts one that the user started, with the code and saved scenes
-  of now. Check the code with `cargo check` in `server/`. If it is not started, tell the user to click
-  **Start Server** next to Play. It needs Rust, which you do not install without asking. `read_console`
-  lacks what the server prints; the user sees that in the **Server Console** panel and in Play.
-- Only **Build Game** also makes the finished server; `npm run build` does not.
+  character of a player and `server` for the rest.
+- For a character that reacts at once and cannot be cheated with, use authority `server` and
+  `"movement": "easel-net/walk"`, or the function `predictedUpdate` of a `NetworkScript`. Read `easel-net/prediction` first. Never write `public/easel-net/`.
+- Take input and move the camera only if `entity.network.isOwner`.
+- Anyone can call a function with `@server` at any time: check in it whether the caller may do that, is close enough and not too fast.
+- For players behind routers, use `host({ relay: 'steam' })` and `"steamApp"` in `server.json`.
+- `read_console` lacks what the server prints, such as errors in rules; the user sees that in the **Server Console** panel and in Play.
+- Only **Build Game** makes the finished server; `npm run build` does not.

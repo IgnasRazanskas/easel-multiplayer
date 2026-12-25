@@ -5,44 +5,61 @@ which code imports as `easel-net`. Everything below needs that package in the pr
 **Package Manager** of Easel. Pages of Easel's own docs are named here without a link, such as `physics`.
 
 A multiplayer game has one server and any number of games that connect to it. The server is a
-program of its own: it runs no PlayCanvas and needs no graphics card. It keeps the list of players,
-spawns objects, simulates physics with Rapier and tells every game what changed. The
-games show that, and send what their player does.
+finished program that comes with this package: it runs no PlayCanvas and needs no graphics card. It keeps the list of players,
+runs the rules in the scripts of the game, simulates physics with Rapier and tells every game what changed. The
+games show that, and send what their player does. Nothing has to be installed or compiled for it, and nobody has to start it: Easel does.
 
 Four things make a game multiplayer:
 
-1. **File ▸ Add Multiplayer Server…** adds [the server](#the-server) to the project.
-2. Objects that all players share get a [Network Object](#network-object) component.
-3. Scripts use [`entity.network`](#in-scripts) for who owns an object, its variables and calls.
+1. Objects that all players share get a [Network Object](#network-object) component.
+2. What decides something for everyone, such as who gets a chair, is a **rule** in a normal script. The same rules also work in
+   games that are played alone: see [Scripts with rules](scripts.md).
+3. **File ▸ Add Multiplayer Server…** adds the settings of [the server](#the-server) to the project.
 4. A menu or script calls [`app.network.connect()`](#connecting) or [`host()`](#hosting-in-the-game).
-
-What decides something for everyone, such as who gets a chair, is written once in a normal script and also works in games
-that are played alone: see [Scripts with rules](scripts.md).
 
 A character can react at once and still be decided by the server: see [Predicted movement](prediction.md).
 
-Other packages can build on this one and bring [code for the server](server-code.md) with them, such as an inventory.
+Other packages can build on this one and bring [code for the server](server-code.md) with them, such as an inventory. Those who want to
+write a part of the server in Rust can do that: see [A server in Rust](rust-server.md). Most games do not need it.
 
 A game that is not connected runs as if there was no network, and simulates everything itself. The
-same scenes, scripts and server code work in all ways to play together:
+same scenes and scripts work in all ways to play together:
 
 | Way              | Where the server runs                                                 | Players use                                                    |
 | ---------------- | --------------------------------------------------------------------- | -------------------------------------------------------------- |
 | Dedicated server | On any computer, without graphics ([more](#a-dedicated-server))       | `connect('wss://example.com')`                                 |
 | Host             | In the background of one player's game ([more](#hosting-in-the-game)) | `host()`, and `connect()` to join                              |
 | Host over Steam  | The same, and players reach it over Steam's relays ([more](#steam))   | `host({ relay: 'steam' })`, and `connect('steam://…')` to join |
-| Local tests      | In the background of the editor ([more](#start-server))               | `connect('ws://localhost:7777')`                               |
+| Play in Easel    | In the background of the editor ([more](#play-and-the-server))        | `connect('ws://localhost:7777')`                               |
 
 ## Quick start
 
-1. Install [Rust](https://rustup.rs). Choose **File ▸ Add Multiplayer Server…** in the editor.
-2. Make a prefab `prefabs/Player.prefab.json` whose root has a Collider, a Character Controller, a
+1. Make a prefab `prefabs/Player.prefab.json` whose root has a Collider, a Character Controller, a
    Network Object with authority **Owner**, and a script that moves it as [below](#in-scripts).
-3. Set `"playerPrefab": "prefabs/Player.prefab.json"` in `server/server.json`. Give an object of the
-   scene the tag `spawn-point` where players should start.
-4. Call `this.app.network.connect()` in a script of the scene.
-5. Save the scene, click [**Start Server**](#start-server) next to Play, and press **Play** with
-   two players (**2 instances** beside Play). Each **Play** restarts the server, so save your changes first.
+2. Give an object of the scene the tag `spawn-point` where players should start.
+3. Put a script like this on an empty object of the scene, next to a Network Object component. It gives everyone who joins a character:
+
+   ```ts
+   // src/scripts/referee.ts
+   import { NetworkScript } from 'easel-net';
+   import type { Entity } from 'playcanvas';
+
+   export class Referee extends NetworkScript {
+     static scriptName = 'referee';
+
+     /** @attribute */
+     playerPrefab: Entity | null = null; // set it to Player.prefab.json
+
+     playerJoined(player: { id: number; name: string }) {
+       const at = this.app.network.nextSpawnPoint();
+       this.app.network.spawn(this.playerPrefab!, { at, owner: player });
+     }
+   }
+   ```
+
+4. Save the scene and press **Play**. The game is played alone, without a server.
+5. For more players, choose **File ▸ Add Multiplayer Server…**, call `this.app.network.connect()` in `initialize` of a script of the scene, save, and
+   press **Play** with two players (**2 instances** beside Play). Easel starts the server with it. Save your changes first, as the server reads the saved files.
 
 ## Network Object
 
@@ -59,7 +76,7 @@ Its type has no name of a package in front, unlike the components of other packa
 | Control and field               | Default    | Meaning                                                                                                                                                                                                                                                                         |
 | ------------------------------- | ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Authority (`authority`)         | `"server"` | Who moves the object and sets its variables: **Server** (`"server"`), or **Owner** (`"owner"`), the player that owns it                                                                                                                                                         |
-| Behaviour (`behaviour`)         | `""`       | Name of the Rust code that the server runs for the object. Empty for none                                                                                                                                                                                                       |
+| Behaviour (`behaviour`)         | `""`       | Name of the [Rust code](rust-server.md#the-code) that the server runs for the object. Empty for none, and for [rules in scripts](scripts.md)                                                                                                                                    |
 | Predicted Movement (`movement`) | `""`       | Name of the [movement](prediction.md) that the server and the game of its owner both run, such as `easel-net/walk`, or of the path of a lift or door. Needs authority **Server**. Empty for none, and for a script with [`predictedUpdate`](prediction.md#movement-of-your-own) |
 | Sync Position (`syncPosition`)  | `true`     | Whether its position is sent                                                                                                                                                                                                                                                    |
 | Sync Rotation (`syncRotation`)  | `true`     | Whether its rotation is sent                                                                                                                                                                                                                                                    |
@@ -243,47 +260,42 @@ are matched by their `id` in the scene file, so both need the same version of it
 
 ## The server
 
-**File ▸ Add Multiplayer Server…** writes a Rust program to `server/` of the project. The AI of Easel
-does the same with the tool `easel_net_add_server` of this package:
+**File ▸ Add Multiplayer Server…** writes one file, `server/server.json`, with the [settings](#settings) of the server. The AI of Easel
+does the same with the tool `easel_net_add_server` of this package. A project with this file has a server: Play starts it, and
+**Build Game** makes a folder with it. Without the file, the game can only be played alone, or join a server somewhere else.
 
-```text
-server/
-  Cargo.toml            The program
-  Cargo.lock            The versions of the crates that it uses
-  server.json           Settings
-  src/main.rs           The code of this game
-  crates/easel-net/     Packets, and how they travel
-  crates/easel-net-server/   The program: players and their connections
-  crates/easel-net-core/     The world: scenes, physics, objects, and the code that changes them
-  crates/easel-net-client/   Joins a server from Rust, for bots and tests
-  crates/easel-net-steam/    Lets players join over Steam
-  crates/easel-packages/     Which other packages have code in the server
-  crates/easel-movements/    Which predicted movement the game and its packages have
-  crates/easel-net-page/     Predicted movement for the page of the game, as WebAssembly
-  crates/<package>-server/   The code of such a package
-```
+The program itself comes with this package, for Windows and Linux on x86-64 processors (Intel and AMD). Easel downloads it when it is first
+needed, about 18 MB for each system, and keeps it for all projects. After that it works without internet. There is none for macOS yet: there the menu item adds
+[a server in Rust](rust-server.md), which is compiled on the computer. Choosing the menu item again offers that on every system.
 
-`src/`, `server.json` and `Cargo.toml` are yours. `crates/` belongs to this package and others. Those of others come and go with the
-packages of the project, see [In a game](server-code.md#in-a-game). For its own, choosing the menu item
-again, for example after an update of the package, replaces the files there by those of its version,
-after asking, and leaves the rest alone. It fails if `server/` has files that are something else.
+What the server does in a game is in the [rules of its scripts](scripts.md).
 
-### Start Server
+### Play and the server
 
-A project with a server has two joined buttons in the toolbar, right of Play. They are hidden in other
-projects, and appear when the server is added.
+**Play** starts the server before the game, or restarts it, so it has the saved scenes and prefabs, `server.json` and scripts of now. That takes about a second. The
+Play window opens at once, and says what it waits for. **Start Without Waiting** starts the game right away. If the server cannot start, a notification and the
+[console](#server-output-in-the-play-window) say why, and the game starts without it.
 
-- The **server** button (tooltip **Start Server**) builds and runs the server, like `cargo run` in
-  `server/`. It is dimmed blue while Rust builds, which takes a few minutes the first time, and blue
-  while the server runs. A notification says when games can connect, and on which port. Click it again
-  (**Stop Server**) to stop the server, or the build.
-- The **output** button (tooltip **Show Server Console**) opens the
-  [**Server Console**](#server-console) panel, or brings it to the front.
+- The server runs the `scene` of `server.json`, not the one that is open, and reads the saved files, unlike Play, which shows unsaved changes
+  too. So save before you press Play.
+- A game that calls `connect()` without an address finds it. [`host()`](#hosting-in-the-game) works too.
+- **Test on Phone** does not start the server. Click **Start Server** or press Play first, and the game on the phone finds it as well.
+- The server stops when the last Play window is closed.
+- Because every Play restarts the server, games in windows that were open before are disconnected. For two players in one match choose **2 instances**, or connect the
+  earlier window again.
+- Windows can ask once whether the server may use the network. Only games on other computers and phones need that.
+
+A project with a server has two joined buttons in the toolbar, right of Play:
+
+- The **server** button (tooltip **Start Server** or **Stop Server**) is blue while the server runs. A server that you start with it goes on when nobody plays, until you click it again,
+  open another project or close Easel. After **Stop Server**, Play does not start the server anymore, until you click **Start Server**. Easel remembers that for you and this
+  project.
+- The **output** button (tooltip **Show Server Console**) opens the [**Server Console**](#server-console) panel, or brings it to the front.
 
 ### Server Console
 
-A panel of the editor with the last 50,000 characters that Rust and the server printed, such as
-errors in `src/main.rs` and its `println!`. It stays readable after the server stopped. It is not a
+A panel of the editor with the last 50,000 characters that the server printed: who joined, `console.log` of rules, and mistakes in them with
+the file and line. It stays readable after the server stopped. It is not a
 dialog: keep it open while you work. It is closed at first. The output button next to Play opens it
 as a tab, and **Add Tab ▸ Server Console** on the right-click menu of a tab opens it on that bar.
 
@@ -291,35 +303,12 @@ It follows new output, unless you scrolled up. Select text and press `Ctrl+C` to
 no search or filter. In a project without a server it says how to add one. If the server ended by itself,
 the reason stands above the text, and in the **Console** of Easel.
 
-It needs [Rust](https://rustup.rs), and on Windows also **Desktop development with C++** of the
-[Visual Studio Build Tools](https://visualstudio.microsoft.com/visual-cpp-build-tools/). If the server
-cannot start or ends by itself, a notification says why.
-
-The server runs the `scene` of `server.json`, not the one that is open, and reads the saved files,
-unlike Play, which shows unsaved changes too. So save before you press Play.
-
-**Play** restarts a server that you started, so it has the saved scenes and prefabs, `server.json`
-and Rust code of now; you do not have to stop and start it yourself. That also goes for one that
-ended by itself, for example because the code did not compile: fix it and press Play again. The Play
-window opens at once, but its game starts only when the server is ready or has failed; meanwhile it
-says "Waiting for the server to be built…", the **Play** button is busy, and the
-[console](#server-output-in-the-play-window) shows what the server prints. **Start Without Waiting**
-starts the game right away, while the server is still being built.
-Because every Play restarts the server, games in windows that were open before are disconnected. For
-two players in one match choose **2 instances**, or connect the earlier window
-again. A server that you did not start, or stopped with **Stop Server**, stays off: Play never starts
-one by itself.
-
-It keeps running when Play windows close or the editor is reloaded, and stops when you open another
-project, close Easel, or remove this package or turn it off. There is no menu item or shortcut. Command line options, `companion` and the
-feature `steam` need a terminal.
-
 ### Server output in the Play window
 
 In a project with a server, the console of each game is split in
-two when open: the messages of the game on the left, and on the right what Rust and the server of the
-editor print, such as `println!` in `src/main.rs`, compile errors and panics. A line above it says
-**Server Console · running on port 7777**, **being built…**, **not running** or **stopped:** and why. It
+two when open: the messages of the game on the left, and on the right what the server of the
+editor prints. A line above it says
+**Server Console · running on port 7777**, **starting…**, **being downloaded… 40%**, **not running**, **turned off** or **stopped:** and why. It
 follows new output, unless you scrolled up, and keeps the last 50,000 characters since the server was
 started or restarted.
 
@@ -327,27 +316,12 @@ The **Server Console** button in the console's toolbar hides and shows that side
 for each player. Filters, **Search** and **Clear** only apply to the messages of the game. If the
 server ends by itself, the game also prints the reason as an error, so the collapsed console counts it.
 
-Only the server that the editor runs shows there, not one of a terminal, of `host()` or on another
+Only the server that the editor runs shows there, not one of a terminal or on another
 computer. Phones that test the game and finished builds do not show it.
 
-### On the command line
+### Settings
 
-In `server/`:
-
-| Command                  | What it does                                             |
-| ------------------------ | -------------------------------------------------------- |
-| `cargo run`              | Runs a server until `Ctrl+C`                             |
-| `cargo run -- companion` | Lets games on this computer [host](#hosting-in-the-game) |
-| `cargo run -- --help`    | Shows all options                                        |
-| `cargo build --release`  | Makes the finished program, `target/release/game-server` |
-
-**Start Server** also gives `--package <name>=<folder>` for each package that the project links and that is on this computer, so that the
-server finds the prefabs and meshes in its `assets/`, such as `__packages/inventory/assets/Item.prefab.json`. Do that too if you start the server
-yourself and the scene uses such files. A finished build has them itself.
-
-Other options are `--config <file>`, `--public <folder>`, `--scene <path>`, `--scripts <file>`, `--max-players <count>`,
-`--listen <address>`, `--relay <name>` ([Steam](#steam)) and `--with-companion`, which also lets games on this computer
-[host](#hosting-in-the-game). They come before what `server.json` says:
+`server/server.json`:
 
 ```json
 {
@@ -375,9 +349,19 @@ Other options are `--config <file>`, `--public <folder>`, `--scene <path>`, `--s
 
 Other fields are an error. `server.json` is looked for in the current folder, then next to the program.
 
-`Cargo.lock` has the exact versions of all crates that the server uses. A new server comes with those that were tested together, and
-an older one got its own from the first build. Commit it, so that everyone builds the same server, and a new version of a crate somewhere
-else cannot break yours. `target/` is not for version control.
+### On the command line
+
+The program that [**Build Game**](#a-dedicated-server) puts in the folder of the server can be started with options:
+
+| Command                 | What it does                                             |
+| ----------------------- | -------------------------------------------------------- |
+| `game-server`           | Runs a server until `Ctrl+C`                             |
+| `game-server companion` | Lets games on this computer [host](#hosting-in-the-game) |
+| `game-server --help`    | Shows all options                                        |
+
+These come before what `server.json` says: `--config <file>`, `--public <folder>`, `--scene <path>`, `--scripts <file>`, `--max-players <count>`,
+`--listen <address>` and `--relay <name>` ([Steam](#steam)). `--package <name>=<folder>` says where the files of a package are, which a finished build has itself.
+With `--with-companion`, a server also lets games on this computer host.
 
 ### What the server simulates
 
@@ -392,177 +376,36 @@ It reads the scene and prefabs once, when it starts or first spawns them, and ru
 
 Players start at the objects with the tag `spawn-point` in turn, turned like them, or at the origin.
 
-### Server code
-
-`src/main.rs` has the code of the game. A `Game` has the rules, and a `Behaviour` is what one kind of
-object does. The server makes one for each object whose Network Object names it in **Behaviour**, so
-its fields are the state of that object. All functions are optional:
-
-```rust
-use easel_net_server::math::{add, rotate, scale};
-use easel_net_server::{App, Behaviour, Game, ObjectId, PlayerId, Spawn, Value, World};
-
-fn main() -> std::process::ExitCode {
-    App::new(|| MyGame).behaviour("player", || Player { wait: 0.0 }).run()
-}
-
-struct MyGame;
-
-impl Game for MyGame {
-    fn accept(&mut self, _world: &World, _name: &str, data: &Value) -> Result<(), String> {
-        if data["password"] == "secret" {
-            Ok(())
-        } else {
-            Err("Wrong password.".to_string())
-        }
-    }
-}
-
-/// `"behaviour": "player"` on the root of the player prefab.
-struct Player {
-    wait: f32,
-}
-
-impl Behaviour for Player {
-    fn spawned(&mut self, world: &mut World, id: ObjectId) {
-        world.set_var(id, "health", 100);
-    }
-
-    fn tick(&mut self, _world: &mut World, _id: ObjectId, dt: f32) {
-        self.wait -= dt;
-    }
-
-    // this.entity.network.call('shoot') in a script
-    fn rpc(&mut self, world: &mut World, id: ObjectId, from: PlayerId, name: &str, _args: &Value) {
-        if name != "shoot" || from != world.owner(id) || self.wait > 0.0 {
-            return;
-        }
-        self.wait = 0.5;
-        let forward = rotate(world.rotation(id), [0.0, 0.0, -1.0]);
-        let from = add(world.position(id), scale(forward, 1.0));
-        if let Some(hit) = world.raycast(from, forward, 50.0, Some(id)) {
-            let health = world.var(hit.object, "health").as_i64().unwrap_or(0) - 25;
-            if hit.object != 0 {
-                world.set_var(hit.object, "health", health);
-            }
-        }
-        let bullet = Spawn::new("prefabs/Bullet.prefab.json").at(from);
-        match world.spawn(bullet) {
-            Ok(bullet) => world.set_velocity(bullet, scale(forward, 30.0)),
-            Err(error) => eprintln!("{error}"),
-        }
-    }
-}
-```
-
-| `Game`                         | When                                                                             |
-| ------------------------------ | -------------------------------------------------------------------------------- |
-| `start(world)`                 | The scene is there, and nobody has joined                                        |
-| `tick(world, dt)`              | 60 times a second, before physics                                                |
-| `accept(world, name, data)`    | Someone wants to join. An error keeps them out, and is what `connect` fails with |
-| `joined(world, player)`        | A player is in. By default this spawns their `playerPrefab`                      |
-| `left(world, player)`          | A player is about to go, along with the prefabs they own                         |
-| `rpc(world, from, name, args)` | A script called `app.network.call(name, args)`                                   |
-
-| `Behaviour`                                        | When                                                                     |
-| -------------------------------------------------- | ------------------------------------------------------------------------ |
-| `spawned(world, id)`                               | The object was spawned, or the server started with it in the scene       |
-| `tick(world, id, dt)`                              | 60 times a second, before physics                                        |
-| `rpc(world, id, from, name, args)`                 | A script called `entity.network.call(name, args)`                        |
-| `touched(…, id, other, is_trigger)`, `released(…)` | Its collider began or stopped to touch another. `other` is 0 for scenery |
-| `owner_changed(world, id, old)`                    | It belongs to someone else                                               |
-| `despawned(world, id)`                             | It is gone                                                               |
-
-`released` also runs when `other` was despawned. `world.exists(other)` is false then. What `spawned` sets with
-`set_var` is there in games from the start. `raycast` finds what was just spawned too, and otherwise uses where
-objects were in the last step.
-
-**Any player can call any object**, with any `args`, so compare `from` with `world.owner(id)` and check
-what arrives. The same is true for `rpc` of the game.
-
-**The owner of an object with authority Owner can set its variables**, also those that the server set. If the player above has
-that authority, a modified game can give itself `health` again. To prevent that, keep the number in a field of the behaviour,
-such as `health: i64` in `Player`, decide with that, and only use `set_var` to show it to the games. Variables that
-[server code of a package](server-code.md#names) sets are safe, and so are those of objects with authority **Server**.
-
-| `World`                                                                                           | What it does                                                                                                    |
-| ------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------- |
-| `spawn(Spawn::new(prefab).at(position).facing(rotation).owned_by(player).var(name, value))`       | Creates a prefab in all games. Only the prefab is needed. Gives the `ObjectId` or an error                      |
-| `spawn_player(player)`, `next_spawn_point()`                                                      | Creates the `playerPrefab`; the `name`, `position` and `rotation` of the next object with the tag `spawn-point` |
-| `despawn(id)`, `exists(id)`                                                                       | Removes an object; whether it is there                                                                          |
-| `objects()`, `objects_of(player)`, `find(name)`, `name(id)`, `prefab(id)`, `behaviour(id)`        | Finds objects, and says what they are                                                                           |
-| `scene_object(scene_id)`                                                                          | The object with this `id` in the scene file, or none if it is gone or not networked                             |
-| `component(id, "inventory:container")`                                                            | The fields of a component that a package adds, as they were saved, or none                                      |
-| `owner(id)`, `set_owner(id, player)`                                                              | Who it belongs to. 0 is nobody                                                                                  |
-| `var(id, name)`, `set_var(id, name, value)`                                                       | [Variables](#variables). The server can set them whatever the authority is                                      |
-| `call(id, name, args)`, `call_owner(…)`                                                           | Calls the scripts of an object in all games, or in that of its owner                                            |
-| `broadcast(name, args)`, `tell(player, name, args)`                                               | Calls `app.network.on('rpc:<name>')` in all games, or in one                                                    |
-| `input(id)`                                                                                       | What its owner gave [`sendInput`](#input-for-the-server), or null. Null for a predicted character               |
-| `movement_state::<State>(id)`, `set_movement_state(id, &state)`                                   | The state of a [predicted](prediction.md#on-the-server) character                                               |
-| `position(id)`, `rotation(id)`, `scale(id)`, `set_position(…)`, `set_rotation(…)`, `set_scale(…)` | Where it is in the world, as `[x, y, z]` and a quaternion `[x, y, z, w]`                                        |
-| `teleport(id, position, rotation)`                                                                | Puts it somewhere at once, also what a player moves                                                             |
-| `velocity(id)`, `set_velocity(…)`, `apply_impulse(…)`                                             | For a Dynamic Rigidbody                                                                                         |
-| `move_character(id, delta)`, `jump(id, speed)`, `is_grounded(id)`                                 | For a Character Controller, like in scripts (page `physics`)                                                    |
-| `raycast(origin, direction, max_distance, exclude)`                                               | The nearest thing hit: `object` (0 for scenery), `distance`, `point`, `normal`                                  |
-| `players()`, `player(id)`, `kick(player, reason)`                                                 | Players with `id`, `name` and `data`                                                                            |
-| `time()`, `scene()`                                                                               | Seconds since the server started, and the path of the scene                                                     |
-
-An object that is gone is no error: changes do nothing, and questions give zero or null. Values are
-those of JSON; `json!({ "x": 1 })` makes one. `easel_net_server::math` has functions for vectors and
-rotations.
-
-A character with authority **Server** and no Predicted Movement is moved by its behaviour:
-
-```rust
-fn tick(&mut self, world: &mut World, id: ObjectId, dt: f32) {
-    let input = world.input(id);
-    let axis = |name: &str| (input[name].as_f64().unwrap_or(0.0) as f32).clamp(-1.0, 1.0);
-    let step = [axis("x") * 4.0 * dt, 0.0, axis("z") * 4.0 * dt];
-    world.move_character(id, step);
-}
-```
-
 ### A dedicated server
 
 **Build Game** in the editor makes the finished server together with the game, in a folder of its own,
 `build/server` by default. If the project has a server, the window has a switch and a **Destination** for
 it, **Multiplayer server**. Turn the switch off to build only the game, for example because the server did not
-change. The game still has the prefabs that only the server names, in `server/*.json`, `server/src/` or the code of
-packages. A mistake in those files is only a warning then. With the switch on, the `scene` of `server/server.json` has to be one of the checked scenes. That folder is all it needs, without a graphics
-card, Rust, Node.js or the PlayCanvas engine:
+change. With the switch on, the `scene` of `server/server.json` has to be one of the checked scenes. That folder is all it needs, without a graphics
+card, Node.js or the PlayCanvas engine:
 
 ```text
 game-server.exe         The program for Windows
 game-server             The program for Linux
 server.json             That of server/, with "public": "public"
+scripts.js              The rules in the scripts of the game
+scripts.js.map          Which line of which script each is, for messages about mistakes
 public/                 The scenes, prefabs and collider meshes of the built game
 easel-build.json        So that Easel may build into it again. The server does not need it
 ```
 
 Copy the folder to where the server should run and start the program in it. Change `listen` and the
 like in `server/server.json` of the project, or with options: each build replaces the folder. Build the
-game and the server together, as both need the same version of the scenes, and give `connect()` the
+game and the server together, as both need the same version of the scenes and scripts, and give `connect()` the
 address of the server, or set `VITE_EASEL_SERVER` in `.env` of the project before building:
 
 ```sh
 VITE_EASEL_SERVER=wss://play.example.com
 ```
 
-One build makes a program for Windows and one for Linux, so the same folder runs on both. On Linux,
-make it executable after copying (`chmod +x game-server`), then run `./game-server`. The programs for
-other systems than that of the building computer are for x86-64 (Intel and AMD), not ARM.
-
-| Built on | Files                                                                   | What the other systems need                                                          |
-| -------- | ----------------------------------------------------------------------- | ------------------------------------------------------------------------------------ |
-| Windows  | `game-server.exe`, `game-server` (Linux)                                | Nothing to install by hand: Easel runs `rustup target add x86_64-unknown-linux-musl` |
-| Linux    | `game-server`, `game-server.exe` (Windows)                              | mingw-w64; Easel runs `rustup target add x86_64-pc-windows-gnu`                      |
-| macOS    | `game-server-macos`, `game-server` (Linux), `game-server.exe` (Windows) | mingw-w64 for Windows; the Rust targets are added as above                           |
-
-The Linux program built on Windows or macOS is statically linked, so it runs on any distribution. If
-a program for another system cannot be built, the build still finishes with the others and the window
-says why. A C library that a crate of your own compiles needs a C cross compiler, which Easel does not
-set up. For a server with the feature [`steam`](#steam), run `cargo build --release --features steam`
-in `server/` on the system it is for, and put `target/release/game-server` in place of the program.
+The same folder runs on Windows and Linux. On Linux,
+make the program executable after copying (`chmod +x game-server`), then run `./game-server`. It needs nothing installed and runs on any
+distribution, on x86-64 processors (Intel and AMD), not ARM. With [`steamApp`](#steam) in the settings, the folder also has the library of Steam for each system.
 
 Only `*.scene.json`, `*.prefab.json` and the `*.mesh.glb` files of Convex Hull and Triangle Mesh
 colliders are read. Start one program with its own `--listen` port for each match.
@@ -590,13 +433,15 @@ const { invites } = await this.app.network.host({ name: 'Ada', lan: true });
 | `maxPlayers`   | `server.json`    | How many can join, with the host                                                                                                 |
 
 The server ends when the host disconnects or closes the game. It is the same server as a dedicated
-one, in a program of its own, so the game keeps its frame rate. `app.network.isHost` is true for the
-host. To test it, run `cargo run -- companion` in `server/`.
+one with the same rules, in a program of its own, so the game keeps its frame rate. `app.network.isHost` is true for the
+host.
 
-A game that people download, for example with Electron, brings the program along and starts it:
+In **Play**, Easel runs that program for you in a project with a server: call `host()` in one window, and `connect()` with the invite in another.
+
+A game that people download, for example with Electron, brings the folder along that [Build Game](#a-dedicated-server) made for the server, and starts the program in it:
 
 ```js
-// main process of Electron. The folder has game-server, server.json and public/.
+// main process of Electron. The folder is build/server.
 const { spawn } = require('node:child_process');
 spawn(path.join(folder, 'game-server'), ['companion', '--exit-with-parent'], {
   cwd: folder,
@@ -612,7 +457,7 @@ Add `--allow-origin https://example.com` for others. `--port` changes the port, 
 
 Most players cannot be reached from the internet, because of their router. The relay servers of Steam
 pass packets on between them, and hide their IP addresses. The host's computer runs the server, as
-above, and nothing else in the scenes, scripts or server code changes:
+above, and nothing else in the scenes or scripts changes:
 
 ```js
 const { invites } = await this.app.network.host({ name: 'Ada', relay: 'steam' });
@@ -624,24 +469,19 @@ await this.app.network.connect('steam://76561197960287930', { name: 'Bob' });
 `lan` and `relay` can be used at once, and `invites` then has both addresses. `connect` works with
 either. For it to work:
 
-1. Build the server with the feature `steam`: `cargo run --features steam -- companion`, or
-   `cargo build --release --features steam`.
-2. Set `"steamApp"` in `server/server.json` to the number of the game on Steam. 480 is for tests: every account has it, and
-   friends see that you play Spacewar. A `main.rs` without Steam needs `.relay("steam", |config| easel_net_steam::Steam::start(config.steam_app))`
-   on the `App`, and `Cargo.toml` the feature and dependency of a new server.
-3. The companion runs on the computers of **all** players, also of those who only join, because a page
-   cannot talk to Steam. `connect` with a `steam://` address goes through it.
-4. Steam runs there too, signed in with an account that owns the game.
-5. Next to the finished program goes the library of Steam, `steam_api64.dll`, `libsteam_api.so` or
-   `libsteam_api.dylib`. The program does not start without it. Cargo puts it in a folder `out`
-   somewhere below `target/release/build/`, in what starts with `steamworks-sys`. `cargo run` finds
-   it by itself.
+1. Set `"steamApp"` in `server/server.json` to the number of the game on Steam. 480 is for tests: every account has it, and
+   friends see that you play Spacewar. Easel then uses a program with Steam in it, in Play and in **Build Game**, which also puts the library of
+   Steam next to it (`steam_api64.dll`, `libsteam_api.so`). The program for Linux then needs the C library glibc, as Ubuntu 22.04 and newer systems have it.
+2. The [companion](#hosting-in-the-game) runs on the computers of **all** players, also of those who only join, because a page
+   cannot talk to Steam. `connect` with a `steam://` address goes through it. In Play, Easel runs it.
+3. Steam runs there too, signed in with an account that owns the game.
 
 Two games on one computer cannot test it: Steam does not connect an account to itself. Use two
 computers with two accounts.
 
 | `host` or `connect` fails with                                    | What to do                                                                               |
 | ----------------------------------------------------------------- | ---------------------------------------------------------------------------------------- |
+| `Set "steamApp" in server/server.json …`                          | Do that, and press Play or build again                                                   |
 | `Steam is not available: …`                                       | Start Steam and sign in. Do not run only one of Steam and the companion as administrator |
 | `The companion does not run on this computer, which hosts games.` | Start the companion, also on the computer of a player who only joins                     |
 | `This is your own game. …`                                        | Both sides use the same Steam account                                                    |
@@ -651,7 +491,7 @@ While someone hosts, their friends can choose **Join Game** in the friends list 
 their game with `--connect steam://…` on the command line, which the program around the page has to
 give to `network.connect()`.
 
-`cargo run --features steam -- --relay steam` lets players join a server without a host in the game,
+`game-server --relay steam` lets players join a server without a host in the game,
 under the account that is signed in to Steam there. Dedicated servers of the Steam server list,
 which need no account, lobbies and matchmaking are not possible yet, and neither is **Join Game** for
 a game that already runs.
@@ -670,27 +510,14 @@ and about 4,000 networked objects on a flat map, most of them at rest:
 What the game costs in a browser with so many objects was not measured. So only give a Network Object to what changes and what all have to see the
 same: scenery needs none, and a Collider without one is an obstacle on the server too.
 
-### Extending it
-
-- **A new kind of object** is a new `Behaviour`, added with `.behaviour("name", …)`.
-- **Something for many games** is a package of its own, which [brings its server code](server-code.md) into each game.
-- **A new action** needs no new message: use calls and variables.
-- **Another way to connect** implements `ServerTransport` and `ClientTransport` of
-  `easel_net::transport`: a few functions that send and receive bytes. A `Relay` makes them. Add it
-  with `.relay("epic", || …)`, and `host({ relay: 'epic' })` and `connect('epic://…')` work.
-  `crates/easel-net-steam` is an example.
-- **A new message** is a variant in `crates/easel-net/src/message.rs`, handled in `simulation.rs` of `easel-net-core`
-  and in `index.js` of the package. Updates replace these files, so rather avoid it.
-- **Bots and tests** use `easel_net_client::Client`. `crates/easel-net-server/tests/server.rs` runs
-  whole games with `easel_net::memory`, without a network.
-
 ### What is not possible yet
 
 - Calls are not checked against where things were when a player saw them.
 - Only characters, lifts and doors can be [predicted](prediction.md#what-is-not-possible-yet).
 - A server runs one scene. It cannot change scenes, except by starting another server.
 - Every player gets everything, also what is far away or hidden from them.
-- Clients cannot spawn objects. Call the server, which decides.
+- Clients cannot spawn objects. Call a rule, which decides.
+- A finished server for macOS or ARM processors.
 - Networked objects cannot be children of others in spawned prefabs, and a parent of a networked
   object in a scene does not move it.
 - Convex Hull and Triangle Mesh colliders of a built-in Torus: the server cannot make them. Those of a built-in Sphere and Cone have a
@@ -699,7 +526,7 @@ same: scenery needs none, and a Collider without one is an obstacle on the serve
 - The server uses exactly version 0.30.1 of the `rapier3d` crate, and games a newer release of the same engine for
   JavaScript. Both obey the same settings, but do not simulate bit by bit alike, which does not matter
   as only one of them simulates each object. Predicted characters use the crate on both sides.
-- Transports other than WebSocket and Steam, such as WebTransport or WebRTC. You can [write one](#extending-it).
+- Transports other than WebSocket and Steam, such as WebTransport or WebRTC. You can [write one](rust-server.md#extending-it) in Rust.
 
 ## Older projects
 
@@ -712,7 +539,7 @@ else changes:
   that file passes on what this package exports. In new code, import from `easel-net`.
 - A game with its own startup code does not have to call `initNetwork(app)` anymore. The call does no
   harm: it returns `app.network`.
-- The server stays as it is, with `src/`, `server.json` and `crates/`. **File ▸ Add Multiplayer Server…**
+- The server stays as it is, [a server in Rust](rust-server.md) with `src/`, `server.json` and `crates/`. **File ▸ Add Multiplayer Server…**
   replaces the files in `crates/` by those of the package.
 
 Without the package, **Play** has no `app.network`.

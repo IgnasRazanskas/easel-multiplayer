@@ -4,6 +4,7 @@ import type {
   BuildStep,
   Command,
   CommandOptions,
+  DownloadOptions,
   Easel,
   InstallOptions,
   LinkedPackage,
@@ -12,6 +13,8 @@ import type {
   Program,
   RunOptions,
   RunResult,
+  ScriptBundle,
+  ScriptBundleOptions,
   StartOptions,
 } from '../editor/easel';
 
@@ -77,9 +80,22 @@ export class FakeEasel {
     this.started.push(program);
     return Promise.resolve(program);
   });
+  /** The names of the scripts with rules that the game has. */
+  rules: string[] = [];
+  readonly bundle = vi.fn((_: ScriptBundleOptions): Promise<ScriptBundle> => {
+    const scripts = this.rules.map((name) => ({ name, path: `src/scripts/${name}.ts` }));
+    return Promise.resolve({ code: 'code', map: 'map', file: '/bundles/easel-net.js', scripts });
+  });
+  readonly download = vi.fn((_: DownloadOptions) => Promise.resolve('/downloads/1'));
+  /** Makes files of this package, as its developers have them. */
+  makeReady(...files: string[]): void {
+    for (const file of files) this.own.set(`ready/dist/${file}`, 'program');
+  }
   console!: FakeConsole;
   /** What Play does before a game starts. */
   beforePlay!: (start: PlayStart) => void | Promise<void>;
+  /** Closes the last Play window. */
+  endPlay!: () => void;
   /** Tells the package that files may have changed. */
   changed!: () => void;
   /** Other packages that the project links, and what is in their files. */
@@ -108,7 +124,7 @@ export class FakeEasel {
 
   private list(folder: string, deep: boolean, files = this.project) {
     return [...files]
-      .filter(([path]) => path.startsWith(`${folder}/`))
+      .filter(([path]) => folder === '' || path.startsWith(`${folder}/`))
       .filter(([path]) => deep || !path.slice(folder.length + 1).includes('/'))
       .map(([path, text]) => ({ path, size: text.length }));
   }
@@ -126,8 +142,13 @@ export class FakeEasel {
   }
 
   readonly easel = {
-    package: { name: 'easel-net', title: 'Multiplayer', url: (path: string) => `own:${path}` },
+    package: {
+      ...{ name: 'easel-net', title: 'Multiplayer' },
+      url: (path: string) => `own:${path}`,
+      file: (path: string) => `/packages/easel-net/${path}`,
+    },
     files: {
+      bundleScripts: this.bundle,
       list: (folder: string, { deep = true } = {}) => Promise.resolve(this.list(folder, deep)),
       read: async (path: string) => this.readText(this.outside(path)),
       readText: async (path: string) => this.readText(this.outside(path)),
@@ -168,7 +189,7 @@ export class FakeEasel {
         ...[{ name: 'easel-net', folder: '/packages/easel-net', needs: [], components: [] }],
         ...this.linked.map(({ about }) => about),
       ],
-      list: (name: string, folder: string) =>
+      list: (name: string, folder = '') =>
         Promise.resolve(this.list(folder, true, this.filesOf(name))),
       readText: (name: string, path: string) => Promise.resolve(this.filesOf(name).get(path)),
       onChange: (listener: () => void) => {
@@ -181,6 +202,7 @@ export class FakeEasel {
       get: () => Promise.resolve(this.started.at(-1) ?? null),
       run: this.run,
       start: this.start,
+      download: this.download,
     },
     storage: {
       get: (key: string, fallback: unknown) => this.stored.get(key) ?? fallback,
@@ -208,6 +230,9 @@ export class FakeEasel {
     play: {
       before: (prepare: (start: PlayStart) => void | Promise<void>) => {
         this.beforePlay = prepare;
+      },
+      onStop: (listener: () => void) => {
+        this.endPlay = listener;
       },
     },
     build: {

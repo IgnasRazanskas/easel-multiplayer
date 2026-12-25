@@ -1,5 +1,6 @@
 import { describeProblem, findPrograms, NEEDS_RUST, PLAIN_OUTPUT } from './cargo';
 import type { Easel } from './easel';
+import { nameOf } from './ready-server';
 import { SERVER } from './server-files';
 
 /** The program of a server that Easel made. Projects can rename it, or add others. */
@@ -75,6 +76,7 @@ export function systemsOf(platform: Platform): string[] {
 /**
  * Makes the finished programs of the server, like `cargo build --release`: one for Windows and one for
  * Linux, and on a Mac one for macOS too. Takes minutes the first time.
+ * @param options.features Those of the `Cargo.toml` that the game needs.
  * @param options.minify Makes the programs as small as they get without being slower. Compiles longer.
  * @param options.onSystem Called with each system before it is compiled for.
  * @returns The programs. Rejects with a message for the user if there is none for this computer.
@@ -82,9 +84,14 @@ export function systemsOf(platform: Platform): string[] {
 export async function buildServer(
   programs: Pick<Easel['programs'], 'find' | 'run'>,
   platform: Platform,
-  options: { signal: AbortSignal; minify: boolean; onSystem: (system: string) => void },
+  options: {
+    signal: AbortSignal;
+    features: readonly string[];
+    minify: boolean;
+    onSystem: (system: string) => void;
+  },
 ): Promise<ServerBuild> {
-  const { signal, minify, onSystem } = options;
+  const { signal, features, minify, onSystem } = options;
   const [cargo, rustup] = await Promise.all([programs.find('cargo'), programs.find('rustup')]);
   if (!cargo) throw new Error(`The server cannot be built. ${NEEDS_RUST}`);
   const build: ServerBuild = { programs: [], systems: [], missing: [] };
@@ -99,6 +106,7 @@ export async function buildServer(
     }
     // The messages say where the program is, which the settings of Cargo can change.
     const args = ['build', '--release', '--message-format=json-render-diagnostics'];
+    if (features.length > 0) args.push('--features', features.join(','));
     const { problem, output, errors } = await programs.run({
       ...{ command: cargo, folder: SERVER, signal },
       args: triple ? [...args, '--target', triple] : args,
@@ -118,10 +126,6 @@ export async function buildServer(
     build.systems.push(system);
   }
   return build;
-}
-
-function nameOf(path: string): string {
-  return path.split(/[\\/]/).at(-1)!;
 }
 
 /** What to do about a system that the server could not be built for. */

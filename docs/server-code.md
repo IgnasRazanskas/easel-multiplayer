@@ -2,8 +2,8 @@
 
 A package of Easel can bring code of its own for [the server](multiplayer.md#the-server) of a game: an inventory that
 decides who gets an item, doors that only open with a key, or bots. The code is in Rust and is compiled into the server of
-every game that links the package. This page is for those who write such a package. What a game itself does on the server
-goes into its `server/src/main.rs`, see [Server code](multiplayer.md#server-code).
+every game that links the package. So those games need [a server in Rust](rust-server.md), and the ready-made one leaves the code out and says so. This page is for those who write such a package. What a game itself does on the server
+goes into its `server/src/main.rs`, see [A server in Rust](rust-server.md).
 
 The package needs Multiplayer, but no code that extends the editor, and nothing in Multiplayer has to know about it.
 [Inventory](https://github.com/IgnasRazanskas/easel-inventory) is a complete example.
@@ -140,7 +140,7 @@ pub fn set_open(world: &mut World, door: ObjectId, is_open: bool) {
 | `component(type, make)` | Code for every networked object that has a component, by the complete type in the scene. `make` gives a new value for each object |
 | `system(make)`          | Code that is not about one object. Each server has one, so a program that hosts several games does not mix them                   |
 
-A `Component` has the same functions as a [`Behaviour`](multiplayer.md#server-code): `spawned`, `tick`, `rpc`, `touched`, `released`,
+A `Component` has the same functions as a [`Behaviour`](rust-server.md#the-code): `spawned`, `tick`, `rpc`, `touched`, `released`,
 `owner_changed` and `despawned`. A `System` has `start`, `tick`, `joined`, `left` and `rpc` of a `Game`. All are optional. The field **Behaviour**
 of a Network Object stays free for the game.
 
@@ -161,7 +161,7 @@ Good to know:
 
 ### The world of a package
 
-`Scope` is the [`World`](multiplayer.md#server-code) as the package sees it. It has all functions of the world, and these use names that
+`Scope` is the [`World`](rust-server.md#the-code) as the package sees it. It has all functions of the world, and these use names that
 belong to the package:
 
 | Of `Scope`                                                                    | What the others have it as                |
@@ -196,7 +196,7 @@ If the server has code of a package, everything that starts with the name of tha
 - No player can call other games in its name. What arrives there is from the server.
 
 So the code can trust its own variables. It cannot trust `args`, nor that `from` owns the object or is near it. Check every call, as
-[any player can call any object](multiplayer.md#server-code). Names of a package without code on the server are ordinary names, for which the
+[any player can call any object](rust-server.md#the-code). Names of a package without code on the server are ordinary names, for which the
 rules of the authority count.
 
 ## In scripts
@@ -249,8 +249,8 @@ packages with code on the server.
 Someone who uses the package does this:
 
 1. Import it. Easel asks whether it may **add code to programs that run on this computer**, together with Multiplayer.
-2. **File ▸ Add Multiplayer Server…**, if there is no server yet. A server from before packages could have code for it is too old; the same item updates it.
-3. **Start Server**. The Server Console says `With the code of Doors 1.0.0`.
+2. **File ▸ Add Multiplayer Server…**, until there is [a server in Rust](rust-server.md#adding-it). A server from before packages could have code for it is too old; the same item updates it.
+3. **Play**. The Server Console says `With the code of Doors 1.0.0`.
 
 Easel copies the crates of all such packages to `server/crates/` of the game, and names them in the crate `server/crates/easel-packages/`, when packages of
 the project change, before each start of the server, and before **Build Game**. So the project has everything to build its server without Easel. Commit these files.
@@ -263,11 +263,11 @@ the project change, before each start of the server, and before **Build Game**. 
 - `server/Cargo.toml` and `server/src/` belong to the game. To call the functions of a package there, add its crate to `[dependencies]`:
   `doors-server = { path = "crates/doors-server" }`, and then `doors_server::set_open(world, door, true)`.
 
-A server that is started by hand finds the files of packages with `--package`, see [On the command line](multiplayer.md#on-the-command-line).
+A server that is started by hand finds the files of packages with `--package`, see [Running it](rust-server.md#running-it).
 
 ## Testing
 
-The crate only compiles in a game. Link the folder of the package to one, click **Start Server** once, and then run in `server/` of the game:
+The crate only compiles in a game. Link the folder of the package to one, press **Play** once, and then run in `server/` of the game:
 
 ```sh
 cargo test -p doors-server

@@ -59,8 +59,6 @@ The same file works in all ways to play. Nothing in it asks which one it is:
 Rules run only once for everyone, one after the other. So if two players press E at the same moment, the
 first one sits, and both see that.
 
-**The server cannot run rules yet.** Until then they only run in games that are played alone.
-
 ## Where each part runs
 
 | In the script                                          | Runs                                                 | Who starts it                                              |
@@ -251,4 +249,4 @@ load the scene again for a game from the beginning.
 - Rules cannot change what belongs to the authority **Owner**: the game of the owner decides where such an object is. They can `teleport` it.
 - Rules cannot load another scene, and have nothing to save a game with yet.
 - `Math.random()` is fine in rules, because they decide only once.
-- `this.entity.network.vars`, `set` and `call` are for scripts without rules, and for [Rust code](multiplayer.md#server-code). Rules do not have them.
+- `this.entity.network.vars`, `set` and `call` are for scripts without rules, and for [Rust code](rust-server.md). Rules do not have them.

@@ -1,19 +1,24 @@
+import { platformOf } from './build-server';
 import { addBuildStep } from './build-step';
 import { addServerControls } from './controls';
 import type { Added, Easel } from './easel';
-import { addServer, hasServer } from './server-files';
+import type { System } from './ready-server';
+import { addServer, serverKind } from './server-files';
 import { ServerPackages } from './server-packages';
 
 const NEXT_STEPS =
-  'With Rust installed (rustup.rs), start it with the server button next to Play. Give shared objects a Network Object component, and connect with app.network.connect() in a script.';
+  'Play starts it from now on. Give shared objects a Network Object component, connect with app.network.connect() in a script, and write rules in scripts that extend NetworkScript.';
+const RUST_STEPS = `Its code is in server/src/. With Rust installed (rustup.rs), Play compiles and starts it.`;
 
 export async function activate(easel: Easel): Promise<void> {
   let step: Added | null = null;
   const packages = new ServerPackages(easel);
-  const controls = addServerControls(easel, packages, (exists) => {
+  const platform = platformOf(navigator.platform);
+  const system: System | null = platform === 'macos' ? null : platform;
+  const controls = addServerControls(easel, packages, system, (kind) => {
     // Without a server there is nothing to build, so the dialog does not ask about it.
     step?.remove();
-    step = exists ? addBuildStep(easel, packages) : null;
+    step = kind && addBuildStep(easel, packages, kind, platform);
   });
   const refresh = (): void => {
     controls.refresh().catch((error: unknown) => console.error(error));
@@ -24,7 +29,7 @@ export async function activate(easel: Easel): Promise<void> {
     title: 'Add Multiplayer Server…',
     menu: 'file',
     run: async () => {
-      await addFromMenu(easel, packages);
+      await addFromMenu(easel, packages, system !== null);
       refresh();
     },
   });
@@ -32,15 +37,25 @@ export async function activate(easel: Easel): Promise<void> {
     name: 'add_server',
     title: 'Add a multiplayer server',
     description:
-      'Writes a Rust server for multiplayer to server/ of the project. Does nothing if there is one. Read the docs page "multiplayer" first.',
-    run: async () => {
-      if (await hasServer(easel)) {
+      'Lets several players join the game: writes server/server.json, and Play then starts the server by itself. The rules go in scripts. With `rust` it also writes a server in Rust, which is only for code that scripts cannot do and has to be compiled. Never changes files that are there. Read the docs page "multiplayer" first.',
+    input: [
+      {
+        ...{ name: 'rust', type: 'boolean', optional: true },
+        description: 'Whether to write a server in Rust. Only if the user wants that.',
+      },
+    ],
+    run: async ({ rust }) => {
+      const kind = await serverKind(easel);
+      const wanted = rust === true || system === null ? 'rust' : 'ready';
+      if (kind === 'rust' || kind === wanted) {
         return 'The project has a server already, in server/. Nothing was changed.';
       }
-      await addServer(easel);
+      await addServer(easel, wanted);
       await packages.sync();
       refresh();
-      return 'Added server/. Its code goes in server/src/main.rs, and server.json has its settings.';
+      return wanted === 'rust'
+        ? 'Added a server in Rust. Its code goes in server/src/main.rs, and server.json has its settings.'
+        : 'Added server/server.json, the settings of the server. Its rules go in scripts that extend NetworkScript.';
     },
   });
   easel.files.onChange(refresh);
@@ -54,25 +69,45 @@ export async function activate(easel: Easel): Promise<void> {
   await controls.refresh();
 }
 
-/** What **File ▸ Add Multiplayer Server…** does. */
-async function addFromMenu(easel: Easel, packages: ServerPackages): Promise<void> {
-  const isUpdate = await hasServer(easel);
-  if (isUpdate) {
-    const isAgreed = await easel.confirm('This project has a multiplayer server already.', {
+/**
+ * What **File ▸ Add Multiplayer Server…** does.
+ * @param canBeReady Whether there is a finished server for this system.
+ */
+async function addFromMenu(
+  easel: Easel,
+  packages: ServerPackages,
+  canBeReady: boolean,
+): Promise<void> {
+  const before = await serverKind(easel);
+  const question = {
+    ready: {
+      text: 'This project has a multiplayer server already. Add Rust code to it?',
+      accept: 'Add Rust Code',
+      detail:
+        'Its rules are in scripts, which is enough for most games. A server in Rust can do more, but it has to be compiled on your computer, and needs Rust for that. Scripts and server.json stay as they are.',
+    },
+    rust: {
+      text: 'This project has a multiplayer server already.',
       accept: 'Update',
       detail:
         'Replace the files of Multiplayer in server/crates/ with those of this version of the package? Your own code in server/src/ and server.json stay as they are.',
-    });
-    if (!isAgreed) return;
+    },
+  };
+  if (before) {
+    const { text, ...options } = question[before];
+    if (!(await easel.confirm(text, options))) return;
   }
+  const kind = before === null && canBeReady ? 'ready' : 'rust';
   try {
-    await addServer(easel);
+    await addServer(easel, kind);
     await packages.sync();
   } catch (error) {
     const detail = error instanceof Error ? error.message : String(error);
     await easel.alert('Could not add the server.', { detail });
     return;
   }
-  const message = isUpdate ? 'The server is up to date.' : 'The server is in the folder server/.';
-  await easel.alert(message, { detail: NEXT_STEPS });
+  if (before === 'rust') await easel.alert('The server is up to date.', { detail: RUST_STEPS });
+  else if (kind === 'rust') {
+    await easel.alert('The server is in the folder server/.', { detail: RUST_STEPS });
+  } else await easel.alert('Others can join this game now.', { detail: NEXT_STEPS });
 }

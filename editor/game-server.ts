@@ -1,11 +1,14 @@
-import { findProblem, NEEDS_RUST, PLAIN_OUTPUT } from './cargo';
-import type { Easel, OutputConsole, Program } from './easel';
-import { SERVER } from './server-files';
+import { findProblem, lastWords, NEEDS_RUST, NOT_READY, PLAIN_OUTPUT } from './cargo';
+import type { Easel, OutputConsole, Program, StartOptions } from './easel';
+import { findReadyServer, type System } from './ready-server';
+import { bundleRules, hasEngine, rulesProblem } from './rules';
+import { readSettings, SERVER, serverKind, type ServerKind } from './server-files';
 import type { ServerPackages } from './server-packages';
 
 export interface GameServerState {
-  /** While it is `starting`, Rust builds it. That takes minutes the first time. */
   status: 'stopped' | 'starting' | 'running';
+  /** What takes time while it is `starting`, such as `being built…`. */
+  step: string | null;
   /** Where games connect to, while it is running. */
   port: number | null;
   /** Why it ended by itself. Null if it did not. */
@@ -16,11 +19,19 @@ const PROGRAM = 'server';
 /** Remembers the port, as what the server printed first is gone after a while. */
 const PORT = 'port';
 
-/** Builds and runs the server of the project, like `cargo run` in its folder. */
+const STOPPED: GameServerState = { status: 'stopped', step: null, port: null, problem: null };
+const STEPS: Record<ServerKind, string> = { ready: 'starting…', rust: 'being built…' };
+/** Lets games in Play host too. */
+const HOSTING = '--with-companion';
+
+type Parts = Pick<Easel, 'files' | 'package' | 'packages' | 'programs' | 'storage'>;
+
+/** Runs the server of the project: the finished one with its scripts, or like `cargo run` its Rust code. */
 export class GameServer {
-  state: GameServerState = { status: 'stopped', port: null, problem: null };
+  state: GameServerState = STOPPED;
   /** The one that runs, or that ended by itself. */
   private program: Program | null = null;
+  private kind: ServerKind = 'ready';
   /** Counts what it was told to do, of which only the last counts. */
   private turn = 0;
   /** One thing after the other, as there is only one server at a time. */
@@ -30,11 +41,13 @@ export class GameServer {
 
   /**
    * @param packages Brings the code of packages into the project before each start.
+   * @param system Which of the finished servers this computer can run.
    * @param onChange Called after every change of the state, with the one before.
    */
   constructor(
-    private readonly easel: Pick<Easel, 'programs' | 'storage'>,
+    private readonly easel: Parts,
     private readonly packages: Pick<ServerPackages, 'sync'>,
+    private readonly system: System | null,
     private readonly output: Pick<OutputConsole, 'write' | 'clear'>,
     private readonly onChange: (before: GameServerState) => void,
   ) {}
@@ -43,7 +56,9 @@ export class GameServer {
   async find(): Promise<void> {
     const { turn } = this;
     const program = await this.easel.programs.get(PROGRAM);
+    const kind = await serverKind(this.easel);
     if (!program || turn !== this.turn) return;
+    this.kind = kind ?? 'ready';
     const port = this.easel.storage.get<number | null>(PORT, null);
     this.follow(program, port);
   }
@@ -58,15 +73,13 @@ export class GameServer {
   }
 
   /**
-   * Builds and runs it anew, so it has the code and the saved files of now. Does nothing unless it
-   * was started: it runs, or it ended by itself, which a change may have fixed. Resolves once it is not
-   * starting anymore: games can connect, or it ended.
+   * Runs it anew, so it has the code and the saved files of now. Resolves once it is not starting
+   * anymore: games can connect, or it ended.
    */
   async restart(): Promise<void> {
-    if (!this.isStarted) return;
     const turn = ++this.turn;
     this.output.clear();
-    this.change({ status: 'starting', port: null, problem: null });
+    this.change({ ...STOPPED, status: 'starting', step: 'starting…' });
     await this.next(async () => {
       await this.end();
       // It was stopped meanwhile, or is started again by another call.
@@ -75,7 +88,7 @@ export class GameServer {
         await this.launch(turn);
       } catch (error) {
         const problem = error instanceof Error ? error.message : String(error);
-        if (turn === this.turn) this.change({ status: 'stopped', port: null, problem });
+        if (turn === this.turn) this.change({ ...STOPPED, problem });
       }
     });
     if (this.state.status === 'starting') {
@@ -88,13 +101,8 @@ export class GameServer {
     const turn = ++this.turn;
     await this.next(async () => {
       await this.end();
-      if (turn === this.turn) this.change({ status: 'stopped', port: null, problem: null });
+      if (turn === this.turn) this.change(STOPPED);
     });
-  }
-
-  /** Whether the user started it and did not stop it since. */
-  get isStarted(): boolean {
-    return this.state.status !== 'stopped' || this.state.problem !== null;
   }
 
   private next(step: () => Promise<void>): Promise<void> {
@@ -105,26 +113,63 @@ export class GameServer {
 
   private async launch(turn: number): Promise<void> {
     const { programs, storage } = this.easel;
-    const command = await programs.find('cargo');
-    if (!command) throw new Error(NEEDS_RUST);
+    const kind = (await serverKind(this.easel)) ?? 'ready';
     if (turn !== this.turn) return;
+    this.kind = kind;
     storage.set(PORT, undefined);
     this.output.clear();
-    this.change({ status: 'starting', port: null, problem: null });
+    this.change({ ...STOPPED, status: 'starting', step: STEPS[kind] });
     try {
-      const { notes, args: more } = await this.packages.sync();
+      const { notes, args } = await this.packages.sync();
       if (turn !== this.turn) return;
-      for (const note of notes) this.output.write(`${note}\n`);
-      const args = more.length > 0 ? ['run', '--', ...more] : ['run'];
-      const options = { args, folder: SERVER, env: PLAIN_OUTPUT };
-      const program = await programs.start({ id: PROGRAM, command, ...options });
+      for (const note of notes) this.note(note);
+      const command = await (kind === 'rust' ? this.compiled(args) : this.ready(args, turn));
+      if (turn !== this.turn) return;
+      const program = await programs.start({ id: PROGRAM, folder: SERVER, ...command });
       // One that nobody wants anymore is ended by what comes next.
       if (turn === this.turn) this.follow(program, null);
       else this.program = program;
     } catch (error) {
-      if (turn === this.turn) this.change({ status: 'stopped', port: null, problem: null });
+      if (turn === this.turn) this.change(STOPPED);
       throw error;
     }
+  }
+
+  /** How to run the finished server of this package. */
+  private async ready(args: readonly string[], turn: number): Promise<Omit<StartOptions, 'id'>> {
+    if (!this.system) throw new Error(NOT_READY);
+    const rules = await bundleRules(this.easel, 'play');
+    const { program } = await findReadyServer(this.easel, this.system, {
+      withSteam: 'steamApp' in (await readSettings(this.easel)),
+      onProgress: (part) => {
+        if (turn !== this.turn) return;
+        const step = `being downloaded… ${Math.round(part * 100)}%`;
+        this.change({ ...STOPPED, status: 'starting', step });
+      },
+    });
+    return { command: program, args: [HOSTING, ...scriptsOf(rules), ...args] };
+  }
+
+  /** How to compile and run the Rust code of the project. */
+  private async compiled(args: readonly string[]): Promise<Omit<StartOptions, 'id'>> {
+    const command = await this.easel.programs.find('cargo');
+    if (!command) throw new Error(NEEDS_RUST);
+    const rules = await bundleRules(this.easel, 'play');
+    const problem = rules && (await rulesProblem(this.easel));
+    if (problem !== null) this.note(problem);
+    const canRun = rules !== null && problem === null;
+    const features = canRun ? ['--features', 'scripts'] : [];
+    const hosting = (await hasEngine(this.easel)) ? [HOSTING] : [];
+    const more = [...hosting, ...(canRun ? scriptsOf(rules) : []), ...args];
+    return {
+      command,
+      args: ['run', ...features, ...(more.length > 0 ? ['--', ...more] : [])],
+      env: PLAIN_OUTPUT,
+    };
+  }
+
+  private note(text: string): void {
+    this.output.write(`${text}\n`);
   }
 
   /** Ends the program without a word about it, as whoever calls this knows what comes next. */
@@ -146,13 +191,15 @@ export class GameServer {
     const end = (): void => {
       if (this.program !== program) return;
       const isStopped = program.exitCode === null && program.problem === null;
-      const problem = isStopped ? null : findProblem(textOf(program));
-      this.change({ status: 'stopped', port: null, problem });
+      const reason = this.kind === 'rust' ? findProblem : lastWords;
+      const problem = isStopped ? null : reason(textOf(program));
+      this.change({ ...STOPPED, problem });
     };
     // Rust says what it does where others say what is wrong, so nothing is shown as an error.
     for (const { text } of program.output) this.output.write(text);
     if (!program.isRunning) return end();
-    this.change({ status: port === null ? 'starting' : 'running', port, problem: null });
+    const step = port === null ? (this.state.step ?? 'starting…') : null;
+    this.change({ status: port === null ? 'starting' : 'running', step, port, problem: null });
     if (port === null) this.findPort(program);
     program.onOutput(print);
     program.onEnd(end);
@@ -164,7 +211,7 @@ export class GameServer {
     if (found === undefined) return;
     const port = Number(found);
     this.easel.storage.set(PORT, port);
-    this.change({ status: 'running', port, problem: null });
+    this.change({ status: 'running', step: null, port, problem: null });
   }
 
   private change(state: GameServerState): void {
@@ -174,6 +221,10 @@ export class GameServer {
     if (state.status === 'starting') return;
     for (const resolve of this.waiting.splice(0)) resolve();
   }
+}
+
+function scriptsOf(rules: { file: string } | null): string[] {
+  return rules ? ['--scripts', rules.file] : [];
 }
 
 function textOf({ output }: Program): string {

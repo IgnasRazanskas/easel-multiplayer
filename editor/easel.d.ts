@@ -533,6 +533,40 @@ export interface Files {
    * Links, `node_modules` and folders with a `CACHEDIR.TAG`, such as the `target` of Cargo, are left out.
    */
   install(options: InstallOptions): Promise<InstallResult>;
+  /**
+   * Makes one file of the scripts of the game that a program of the package runs without a page, such as a
+   * server. Everything that they import is in it, also from npm and of PlayCanvas, but only what they use.
+   */
+  bundleScripts(options: ScriptBundleOptions): Promise<ScriptBundle>;
+}
+
+export interface ScriptBundleOptions {
+  /**
+   * A module of the package, such as `robot/start.js`. It exports `start(classes)`, which gets the classes
+   * once their files ran. For the scripts, it is what they import from the package.
+   */
+  entry: string;
+  /** The name of a class that the package exports. Only scripts that extend it are in the file. */
+  extends: string;
+  /**
+   * Functions of these scripts that the program does not run. What is in them is left out, with the imports
+   * that only they use. `'update'` is one name, `'*Changed'` many, and `'@shown'` those with that
+   * tag of `easel.scriptTags` in their comment.
+   */
+  without?: readonly string[];
+  /** `'play'` makes `import.meta.env.DEV` true, as in Play. `'build'` by default. */
+  mode?: 'play' | 'build';
+}
+
+export interface ScriptBundle {
+  /** A classic script for an engine that knows today's JavaScript. */
+  readonly code: string;
+  /** Its source map as JSON. The files are named from the project, and `ignoreList` has those of the package. */
+  readonly map: string;
+  /** Where Easel put it on this computer, with `.map` next to it, until the package asks again. */
+  readonly file: string;
+  /** The classes in it, with their files. */
+  readonly scripts: readonly { readonly name: string; readonly path: string }[];
 }
 
 export interface InstallOptions {
@@ -581,6 +615,33 @@ export interface Programs {
   start(options: StartOptions): Promise<Program>;
   /** A program that was started before, also if it has ended by now. */
   get(id: string): Promise<Program | null>;
+  /**
+   * Downloads files that are too large for the repository of the package, such as finished programs, and
+   * keeps them for all projects. Only once: when they are there, it needs no internet.
+   * @returns The folder that has all of them, on this computer. Rejects with a message for the user if one
+   * cannot be downloaded, or is not exactly the file that was asked for.
+   */
+  download(options: DownloadOptions): Promise<string>;
+}
+
+export interface DownloadOptions {
+  /** By the names that they get in the folder. */
+  files: Readonly<Record<string, DownloadFile>>;
+  signal?: AbortSignal;
+  /** Called with how much is there, from 0 to 1. Never if nothing has to be downloaded. */
+  onProgress?: (part: number) => void;
+}
+
+export interface DownloadFile {
+  /**
+   * An address with `https://` that always gives the same file, such as one of a release on GitHub. If it
+   * ends in `.gz` and the name does not, Easel unpacks the file.
+   */
+  url: string;
+  /** The SHA-256 checksum of the file, unpacked, as 64 characters in lower case. */
+  sha256: string;
+  /** Its size in bytes, unpacked. */
+  size: number;
 }
 
 export interface ProgramOptions {
