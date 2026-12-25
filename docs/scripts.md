@@ -220,7 +220,8 @@ shoot() {
 | `scripts`              | `{}`       | Values for fields of its scripts, by the names of the scripts. They are there before `serverStart`. For components of packages, by their types: `'doors:door'` |
 
 The first parameter can also be a path such as `'prefabs/Bullet.prefab.json'`. The prefab needs a Network Object on its root for games
-to see it. You can move and push the new entity at once, but its scripts start only when the function that spawned it is done. So give them
+to see it. If it cannot be spawned, `spawn` throws an error on a server. Alone, its files may still have to load, so the console says it a moment later and
+the entity is gone. You can move and push the new entity at once, but its scripts start only when the function that spawned it is done. So give them
 values with `scripts`, and not through `bullet.script`.
 
 A script that runs only in one game can still create things that only this player sees, with `this.app.easel.loadPrefab` as in every game.
