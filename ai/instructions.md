@@ -7,6 +7,10 @@ code or server.
   `easel-net/server-code`.
 - Give objects that all players share a `network-object` component. Use authority `owner` for the
   character of a player and `server` for the rest, and decide what matters, such as damage, on the server.
+- For a character that reacts at once and cannot be cheated with, use authority `server` and a Predicted Movement
+  (`"movement": "easel-net/walk"`), and only `sendInput` in the script. Read `easel-net/prediction` first. Movement of
+  its own is Rust in `server/movement/`, never a second time in JavaScript. Lifts and doors that such characters touch
+  are paths there, not scripts or behaviours. Do not write or commit `public/easel-net/`: Play and builds make it.
 - In scripts, take input and move the camera only if `entity.network.isOwner`. State goes in variables,
   and what happens once in calls. Names with that of a package in front, such as `inventory/slots`, belong
   to that package. Never trust the arguments of a call on the server.

@@ -40,8 +40,8 @@ doors/
 }
 ```
 
-- Each folder in `server/` with a `Cargo.toml` is a crate. One has to be called `<package>-server`, here `doors-server`. The names of all
-  others start with `<package>-`, such as `doors-rules`.
+- Each folder in `server/` with a `Cargo.toml` is a crate. One has to be called `<package>-server`, here `doors-server`, or
+  `<package>-movement` for [predicted movement](prediction.md#in-a-package). The names of all others start with `<package>-`, such as `doors-rules`.
 - The folder and the `name` in `Cargo.toml` are the same, in lower case, with digits, `-` and `_`.
 - If two packages of a game have a crate with the same name, the server is not built, and the message names both. `-` and
   `_` count as the same there, as in Rust.

@@ -34,6 +34,9 @@ The server needs [Rust](https://rustup.rs), and on Windows also **Desktop develo
 3. Call `this.app.network.connect()` in a script.
 4. Save the scene, click **Start Server** next to Play, and press **Play** with two instances.
 
+With a [Predicted Movement](docs/prediction.md), a character reacts at once for its player while the server still
+decides where it is.
+
 [The guide](docs/multiplayer.md) has everything: the component, scripts, the settings and the code of the
 server, finished servers, hosting and Steam. The AI in Easel reads it too.
 

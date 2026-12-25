@@ -16,6 +16,8 @@ Four things make a game multiplayer:
 3. Scripts use [`entity.network`](#in-scripts) for who owns an object, its variables and calls.
 4. A menu or script calls [`app.network.connect()`](#connecting) or [`host()`](#hosting-in-the-game).
 
+A character can react at once and still be decided by the server: see [Predicted movement](prediction.md).
+
 Other packages can build on this one and bring [code for the server](server-code.md) with them, such as an inventory.
 
 A game that is not connected runs as if there was no network, and simulates everything itself. The
@@ -51,13 +53,14 @@ spawns, such as a player. A Network Object on a child of a spawned prefab is ign
 
 Its type has no name of a package in front, unlike the components of other packages.
 
-| Control and field              | Default    | Meaning                                                                                                                 |
-| ------------------------------ | ---------- | ----------------------------------------------------------------------------------------------------------------------- |
-| Authority (`authority`)        | `"server"` | Who moves the object and sets its variables: **Server** (`"server"`), or **Owner** (`"owner"`), the player that owns it |
-| Behaviour (`behaviour`)        | `""`       | Name of the Rust code that the server runs for the object. Empty for none                                               |
-| Sync Position (`syncPosition`) | `true`     | Whether its position is sent                                                                                            |
-| Sync Rotation (`syncRotation`) | `true`     | Whether its rotation is sent                                                                                            |
-| Sync Scale (`syncScale`)       | `false`    | Whether its scale is sent. Colliders keep the size they had at first                                                    |
+| Control and field               | Default    | Meaning                                                                                                                                                                                          |
+| ------------------------------- | ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Authority (`authority`)         | `"server"` | Who moves the object and sets its variables: **Server** (`"server"`), or **Owner** (`"owner"`), the player that owns it                                                                          |
+| Behaviour (`behaviour`)         | `""`       | Name of the Rust code that the server runs for the object. Empty for none                                                                                                                        |
+| Predicted Movement (`movement`) | `""`       | Name of the [movement](prediction.md) that the server and the game of its owner both run, such as `easel-net/walk`, or of the path of a lift or door. Needs authority **Server**. Empty for none |
+| Sync Position (`syncPosition`)  | `true`     | Whether its position is sent                                                                                                                                                                     |
+| Sync Rotation (`syncRotation`)  | `true`     | Whether its rotation is sent                                                                                                                                                                     |
+| Sync Scale (`syncScale`)        | `false`    | Whether its scale is sent. Colliders keep the size they had at first                                                                                                                             |
 
 `"enabled": false` leaves the component out of the game.
 
@@ -68,6 +71,8 @@ Choose the authority by who may be trusted:
 - **Owner** for what must react at once to its player, usually the character. The game of the owner
   simulates it as in a single-player game and sends where it is. A modified game can send anything: where the
   object is, and also any of its [variables](#variables). So nothing on the server should believe those.
+- **Server** with a [**Predicted Movement**](prediction.md) for a character that must do both: react at once, and not be
+  cheated with.
 
 In all other games the object follows what the network says, about 0.1 seconds late so that it moves
 smoothly. Its physics body is kinematic there: it pushes other bodies and is not pushed. Do not move
@@ -75,7 +80,8 @@ such an object in a script, and do not call `applyForce`, `move` or `jump` on it
 
 So a character with authority **Owner** cannot push a crate of the server by walking into it: it stops in front of the
 crate, and the server never sees them touch. Let a script `call` the server instead, which checks the distance and
-uses `apply_impulse`. The server does not push things for characters with authority **Server** either.
+uses `apply_impulse`. The server does not push things for characters with authority **Server** either, unless they have a
+[Predicted Movement](prediction.md#things-that-move).
 
 The server can teleport an object with authority **Owner** too, for example to respawn a player. The
 game of the owner puts it there at rest, and goes on from there.
@@ -115,29 +121,31 @@ export class Player extends Script {
 }
 ```
 
-| Of `entity.network`    | Meaning                                                                                           |
-| ---------------------- | ------------------------------------------------------------------------------------------------- |
-| `isOwner`              | Whether the object belongs to this player. Also true offline. Use it for input and cameras        |
-| `hasAuthority`         | Whether this game moves it and sets its variables: offline, or its owner with authority **Owner** |
-| `isSpawned`            | Whether the server knows it                                                                       |
-| `id`, `owner`          | The number of the object, and the id of the player it belongs to. 0 for none                      |
-| `vars`                 | Its variables, by name. Only read them                                                            |
-| `set(name, value)`     | Sets a variable, or several with `set({ health: 90, armor: 5 })`. Needs `hasAuthority`            |
-| `call(name, args, to)` | Calls code elsewhere ([Calls](#calls))                                                            |
-| `scope(name)`          | The variables and calls of a package ([Names of packages](#names-of-packages))                    |
-| `sendInput(data)`      | Tells the server what the owner holds down ([Input](#input-for-the-server))                       |
-| `teleport()`           | After putting the entity somewhere else at once, so that others do not see it slide there         |
+| Of `entity.network`         | Meaning                                                                                            |
+| --------------------------- | -------------------------------------------------------------------------------------------------- |
+| `isOwner`                   | Whether the object belongs to this player. Also true offline. Use it for input and cameras         |
+| `hasAuthority`              | Whether this game moves it and sets its variables: offline, or its owner with authority **Owner**  |
+| `isSpawned`                 | Whether the server knows it                                                                        |
+| `id`, `owner`               | The number of the object, and the id of the player it belongs to. 0 for none                       |
+| `vars`                      | Its variables, by name. Only read them                                                             |
+| `set(name, value)`          | Sets a variable, or several with `set({ health: 90, armor: 5 })`. Needs `hasAuthority`             |
+| `call(name, args, to)`      | Calls code elsewhere ([Calls](#calls))                                                             |
+| `scope(name)`               | The variables and calls of a package ([Names of packages](#names-of-packages))                     |
+| `sendInput(data)`           | Tells the server what the owner holds down ([Input](#input-for-the-server))                        |
+| `teleport()`                | After putting the entity somewhere else at once, so that others do not see it slide there          |
+| `isPredicted`, `isGrounded` | Whether this game [predicts](prediction.md#in-scripts) it, and whether it stands on something then |
 
 Its events are listened to with `entity.network.on(name, callback)`:
 
-| Event        | Arguments        | When                                                                |
-| ------------ | ---------------- | ------------------------------------------------------------------- |
-| `var:<name>` | value, old value | That variable changed                                               |
-| `vars`       | list of names    | One or more variables changed                                       |
-| `rpc:<name>` | args, from       | Someone called it. `from` is the id of the player, 0 for the server |
-| `owner`      | new id, old id   | It belongs to another player now                                    |
-| `spawn`      | —                | The server spawned it. For prefabs before `initialize`, so use that |
-| `despawn`    | —                | It is about to go away, or the game disconnected                    |
+| Event        | Arguments        | When                                                                 |
+| ------------ | ---------------- | -------------------------------------------------------------------- |
+| `var:<name>` | value, old value | That variable changed                                                |
+| `vars`       | list of names    | One or more variables changed                                        |
+| `rpc:<name>` | args, from       | Someone called it. `from` is the id of the player, 0 for the server  |
+| `owner`      | new id, old id   | It belongs to another player now                                     |
+| `spawn`      | —                | The server spawned it. For prefabs before `initialize`, so use that  |
+| `despawn`    | —                | It is about to go away, or the game disconnected                     |
+| `corrected`  | metres           | The server put a [predicted](prediction.md) character somewhere else |
 
 ### Variables
 
@@ -178,7 +186,7 @@ scripts use instead. See [Server code in a package](server-code.md#in-scripts).
 
 For a character with authority **Server**, the owner sends what it holds down, and the behaviour on
 the server moves it. The player then sees the character react after the time a message takes to the
-server and back: there is no prediction yet.
+server and back. With a [Predicted Movement](prediction.md), it reacts at once, and that moves it instead of the behaviour.
 
 ```js
 if (network.isOwner) network.sendInput({ x: right - left, z: back - forward });
@@ -244,6 +252,8 @@ server/
   crates/easel-net-client/   Joins a server from Rust, for bots and tests
   crates/easel-net-steam/    Lets players join over Steam
   crates/easel-packages/     Which other packages have code in the server
+  crates/easel-movements/    Which predicted movement the game and its packages have
+  crates/easel-net-page/     Predicted movement for the page of the game, as WebAssembly
   crates/<package>-server/   The code of such a package
 ```
 
@@ -350,6 +360,7 @@ Other options are `--config <file>`, `--public <folder>`, `--scene <path>`, `--m
 | `playerPrefab` | `null`                     | What every player gets when they join, below that folder. `null` for nothing                                          |
 | `listen`       | `"0.0.0.0:7777"`           | Address and port. `127.0.0.1:7777` only lets this computer in                                                         |
 | `maxPlayers`   | `16`                       | Further players are told "The game is full."                                                                          |
+| `lateInputs`   | `0.3`                      | Seconds that the server takes [late inputs](prediction.md#late-and-lost-inputs) of predicted characters, from 0 to 1  |
 | `packages`     | `{}`                       | Folders of packages by their names, relative to `server.json`, like `--package`: `{ "inventory": "../../inventory" }` |
 | `sendRate`     | `20`                       | How often changes are sent, in times per second, up to 60                                                             |
 
@@ -364,7 +375,7 @@ else cannot break yours. `target/` is not for version control.
 It reads the scene and prefabs once, when it starts or first spawns them, and runs 60 ticks a second:
 
 - Networked objects with authority **Server**, or without an owner, are simulated with their
-  Collider, Rigidbody, Joint and Character Controller.
+  Collider, Rigidbody, Joint and Character Controller. One with a [Predicted Movement](prediction.md) goes where that says.
 - Objects that a player moves are where the game of that player says, and push others.
 - Colliders of all other objects are obstacles that stay where they are. A Dynamic Rigidbody or
   Character Controller without a Network Object is left out, because each game simulates its own.
@@ -461,32 +472,33 @@ that authority, a modified game can give itself `health` again. To prevent that,
 such as `health: i64` in `Player`, decide with that, and only use `set_var` to show it to the games. Variables that
 [server code of a package](server-code.md#names) sets are safe, and so are those of objects with authority **Server**.
 
-| `World`                                                                                     | What it does                                                                               |
-| ------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------ |
-| `spawn(Spawn::new(prefab).at(position).facing(rotation).owned_by(player).var(name, value))` | Creates a prefab in all games. Only the prefab is needed. Gives the `ObjectId` or an error |
-| `spawn_player(player)`, `next_spawn_point()`                                                | Creates the `playerPrefab`; the next object with the tag `spawn-point`                     |
-| `despawn(id)`, `exists(id)`                                                                 | Removes an object; whether it is there                                                     |
-| `objects()`, `objects_of(player)`, `find(name)`, `name(id)`, `prefab(id)`, `behaviour(id)`  | Finds objects, and says what they are                                                      |
-| `scene_object(scene_id)`                                                                    | The object with this `id` in the scene file, or none if it is gone or not networked        |
-| `component(id, "inventory:container")`                                                      | The fields of a component that a package adds, as they were saved, or none                 |
-| `owner(id)`, `set_owner(id, player)`                                                        | Who it belongs to. 0 is nobody                                                             |
-| `var(id, name)`, `set_var(id, name, value)`                                                 | [Variables](#variables). The server can set them whatever the authority is                 |
-| `call(id, name, args)`, `call_owner(…)`                                                     | Calls the scripts of an object in all games, or in that of its owner                       |
-| `broadcast(name, args)`, `tell(player, name, args)`                                         | Calls `app.network.on('rpc:<name>')` in all games, or in one                               |
-| `input(id)`                                                                                 | What its owner gave [`sendInput`](#input-for-the-server), or null                          |
-| `position(id)`, `rotation(id)`, `set_position(…)`, `set_rotation(…)`, `set_scale(…)`        | Where it is in the world, as `[x, y, z]` and a quaternion `[x, y, z, w]`                   |
-| `teleport(id, position, rotation)`                                                          | Puts it somewhere at once, also what a player moves                                        |
-| `velocity(id)`, `set_velocity(…)`, `apply_impulse(…)`                                       | For a Dynamic Rigidbody                                                                    |
-| `move_character(id, delta)`, `jump(id, speed)`, `is_grounded(id)`                           | For a Character Controller, like in scripts (page `physics`)                               |
-| `raycast(origin, direction, max_distance, exclude)`                                         | The nearest thing hit: `object` (0 for scenery), `distance`, `point`, `normal`             |
-| `players()`, `player(id)`, `kick(player, reason)`                                           | Players with `id`, `name` and `data`                                                       |
-| `time()`, `scene()`                                                                         | Seconds since the server started, and the path of the scene                                |
+| `World`                                                                                     | What it does                                                                                      |
+| ------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------- |
+| `spawn(Spawn::new(prefab).at(position).facing(rotation).owned_by(player).var(name, value))` | Creates a prefab in all games. Only the prefab is needed. Gives the `ObjectId` or an error        |
+| `spawn_player(player)`, `next_spawn_point()`                                                | Creates the `playerPrefab`; the next object with the tag `spawn-point`                            |
+| `despawn(id)`, `exists(id)`                                                                 | Removes an object; whether it is there                                                            |
+| `objects()`, `objects_of(player)`, `find(name)`, `name(id)`, `prefab(id)`, `behaviour(id)`  | Finds objects, and says what they are                                                             |
+| `scene_object(scene_id)`                                                                    | The object with this `id` in the scene file, or none if it is gone or not networked               |
+| `component(id, "inventory:container")`                                                      | The fields of a component that a package adds, as they were saved, or none                        |
+| `owner(id)`, `set_owner(id, player)`                                                        | Who it belongs to. 0 is nobody                                                                    |
+| `var(id, name)`, `set_var(id, name, value)`                                                 | [Variables](#variables). The server can set them whatever the authority is                        |
+| `call(id, name, args)`, `call_owner(…)`                                                     | Calls the scripts of an object in all games, or in that of its owner                              |
+| `broadcast(name, args)`, `tell(player, name, args)`                                         | Calls `app.network.on('rpc:<name>')` in all games, or in one                                      |
+| `input(id)`                                                                                 | What its owner gave [`sendInput`](#input-for-the-server), or null. Null for a predicted character |
+| `movement_state::<State>(id)`, `set_movement_state(id, &state)`                             | The state of a [predicted](prediction.md#on-the-server) character                                 |
+| `position(id)`, `rotation(id)`, `set_position(…)`, `set_rotation(…)`, `set_scale(…)`        | Where it is in the world, as `[x, y, z]` and a quaternion `[x, y, z, w]`                          |
+| `teleport(id, position, rotation)`                                                          | Puts it somewhere at once, also what a player moves                                               |
+| `velocity(id)`, `set_velocity(…)`, `apply_impulse(…)`                                       | For a Dynamic Rigidbody                                                                           |
+| `move_character(id, delta)`, `jump(id, speed)`, `is_grounded(id)`                           | For a Character Controller, like in scripts (page `physics`)                                      |
+| `raycast(origin, direction, max_distance, exclude)`                                         | The nearest thing hit: `object` (0 for scenery), `distance`, `point`, `normal`                    |
+| `players()`, `player(id)`, `kick(player, reason)`                                           | Players with `id`, `name` and `data`                                                              |
+| `time()`, `scene()`                                                                         | Seconds since the server started, and the path of the scene                                       |
 
 An object that is gone is no error: changes do nothing, and questions give zero or null. Values are
 those of JSON; `json!({ "x": 1 })` makes one. `easel_net_server::math` has functions for vectors and
 rotations.
 
-A character with authority **Server** is moved by its behaviour:
+A character with authority **Server** and no Predicted Movement is moved by its behaviour:
 
 ```rust
 fn tick(&mut self, world: &mut World, id: ObjectId, dt: f32) {
@@ -659,8 +671,8 @@ same: scenery needs none, and a Collider without one is an obstacle on the serve
 
 ### What is not possible yet
 
-- The owner of a character with authority **Server** sees it react late: there is no prediction.
-  Calls are not checked against where things were when a player saw them.
+- Calls are not checked against where things were when a player saw them.
+- Only characters, lifts and doors can be [predicted](prediction.md#what-is-not-possible-yet).
 - A server runs one scene. It cannot change scenes, except by starting another server.
 - Every player gets everything, also what is far away or hidden from them.
 - Clients cannot spawn objects. Call the server, which decides.
@@ -671,7 +683,7 @@ same: scenery needs none, and a Collider without one is an obstacle on the serve
 - Variables that only one player gets. Packages and the game cannot hide anything from the others.
 - The server uses exactly version 0.30.1 of the `rapier3d` crate, and games a newer release of the same engine for
   JavaScript. Both obey the same settings, but do not simulate bit by bit alike, which does not matter
-  as only one of them simulates each object.
+  as only one of them simulates each object. Predicted characters use the crate on both sides.
 - Transports other than WebSocket and Steam, such as WebTransport or WebRTC. You can [write one](#extending-it).
 
 ## Older projects
