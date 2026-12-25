@@ -30,7 +30,7 @@ class FakeSocket {
   send(packet: Uint8Array): void {
     const { message, transforms } = decodePacket(packet);
     if (message) this.sent.push(message);
-    else this.transforms.push(...transforms);
+    else this.transforms.push(...(transforms ?? []));
   }
   say(...messages: Message[]): void {
     for (const message of messages) this.onmessage?.({ data: encodeMessage(message) });

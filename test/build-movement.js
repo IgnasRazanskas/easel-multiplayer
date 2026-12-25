@@ -3,10 +3,9 @@ import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { delimiter, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { ADD_TARGET, BUILD, BUILD_ENV, findMovement } from '../movement-build.js';
 
-const server = fileURLToPath(new URL('../server', import.meta.url));
+const server = join(import.meta.dirname, '../server');
 // Where rustup puts Cargo, as not every terminal knows it.
 const PATH = [process.env.PATH, join(homedir(), '.cargo/bin')].join(delimiter);
 
@@ -25,5 +24,5 @@ export function buildMovement() {
   return new Uint8Array(readFileSync(file));
 }
 
-export const readCourse = (name) => readFileSync(new URL(`./course/${name}`, import.meta.url));
+export const readCourse = (name) => readFileSync(join(import.meta.dirname, 'course', name));
 export const readCourseText = (name) => readCourse(name).toString();

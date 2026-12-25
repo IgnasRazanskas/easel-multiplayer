@@ -9,6 +9,9 @@ export const PROTOCOL_VERSION = 1;
 export const MESSAGE = 1;
 export const TRANSFORMS = 2;
 export const QUICK = 3;
+/** How a predicted character was at a step, and what a player held down. Only the crates read them. */
+export const ANSWER = 4;
+export const INPUTS = 5;
 
 /** Small enough to not be split up on the way. */
 const MAX_PACKET = 1150;
@@ -78,15 +81,18 @@ function writeTransforms(time, transforms, size) {
 }
 
 /**
- * Reads a packet: `{ message }`, or `{ time, transforms }`. Throws if it is damaged.
+ * Reads a packet: `{ message }`, `{ time, transforms }`, or the number of the object that an `answer` or
+ * `inputs` are about. Throws if it is damaged.
  * @param {ArrayBuffer | Uint8Array} data
  */
 export function decodePacket(data) {
   const packet = data instanceof Uint8Array ? data : new Uint8Array(data);
   if (packet[0] === MESSAGE || packet[0] === QUICK)
     return { message: JSON.parse(decoder.decode(packet.subarray(1))) };
-  if (packet[0] !== TRANSFORMS) throw new Error(`Unknown packet ${packet[0]}`);
   const view = new DataView(packet.buffer, packet.byteOffset, packet.byteLength);
+  if (packet[0] === ANSWER) return { answer: view.getUint32(1, true) };
+  if (packet[0] === INPUTS) return { inputs: view.getUint32(1, true) };
+  if (packet[0] !== TRANSFORMS) throw new Error(`Unknown packet ${packet[0]}`);
   const time = view.getFloat64(1, true);
   const count = view.getUint16(9, true);
   let at = HEADER;

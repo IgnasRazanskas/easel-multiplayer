@@ -2,6 +2,8 @@ export const PROTOCOL_VERSION: number;
 export const MESSAGE: 1;
 export const TRANSFORMS: 2;
 export const QUICK: 3;
+export const ANSWER: 4;
+export const INPUTS: 5;
 
 export interface NetworkTransform {
   id: number;
@@ -13,9 +15,14 @@ export interface NetworkTransform {
   teleport?: boolean;
 }
 
-export type Packet =
-  | { message: Record<string, unknown> & { t: string }; time?: undefined; transforms?: undefined }
-  | { message?: undefined; time: number; transforms: NetworkTransform[] };
+export interface Packet {
+  message?: Record<string, unknown> & { t: string };
+  time?: number;
+  transforms?: NetworkTransform[];
+  /** The number of the predicted character that it is about. */
+  answer?: number;
+  inputs?: number;
+}
 
 export function encodeMessage(message: object, kind?: number): Uint8Array<ArrayBuffer>;
 export function encodeTransforms(

@@ -1,0 +1,30 @@
+{
+  "type": "easel-net:walk",
+  "title": "Walk",
+  "description": "How fast a character with the Predicted Movement easel-net/walk moves.",
+  "menu": "Network",
+  "property": "walk",
+  "fields": [
+    {
+      "name": "speed",
+      "type": "number",
+      "default": 5,
+      "min": 0,
+      "description": "Metres per second"
+    },
+    {
+      "name": "jumpSpeed",
+      "type": "number",
+      "default": 5,
+      "min": 0,
+      "description": "Metres per second. 5 is about 1.3 metres high"
+    },
+    {
+      "name": "push",
+      "type": "number",
+      "default": 200,
+      "min": 0,
+      "description": "Newton, for objects that it walks against"
+    }
+  ]
+}

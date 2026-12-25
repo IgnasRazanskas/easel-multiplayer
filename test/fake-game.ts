@@ -39,6 +39,7 @@ interface Hooks {
 }
 interface NewEntities {
   kind: 'scene' | 'prefab';
+  path: string | null;
   root: Entity;
   objects: SceneObject[];
   entities: Map<string, Entity>;
@@ -54,6 +55,7 @@ export const bodyOf = (entity: Entity): FakeBody =>
 export class FakeGame implements NetworkGame {
   hooks!: Hooks;
   private readonly bodies: FakeBody[] = [];
+  private readonly paths = new WeakMap<object, string>();
   private readonly listeners: ((added: NewEntities) => void)[] = [];
 
   constructor(private readonly app: Application) {
@@ -71,7 +73,9 @@ export class FakeGame implements NetworkGame {
   readonly loadPrefab = async (path: string): Promise<object> => {
     const response = await fetch(path);
     if (!response.ok) throw new Error(`Could not load ${path}: ${response.status}`);
-    return (await response.json()) as object;
+    const prefab = (await response.json()) as object;
+    this.paths.set(prefab, path);
+    return prefab;
   };
 
   readonly addPrefab: NetworkGame['addPrefab'] = async (prefab, { position, prepare }) => {
@@ -82,17 +86,19 @@ export class FakeGame implements NetworkGame {
     await Promise.resolve(); // files of the prefab load
     this.addComponents(objects, entities);
     prepare(entity);
-    this.report({ kind: 'prefab', root: entity, objects, entities });
+    const path = this.paths.get(prefab) ?? null;
+    this.report({ kind: 'prefab', path, root: entity, objects, entities });
     entity.reparent(this.app.root);
     root.destroy();
     return entity;
   };
 
   /** @param root The scene that someone adds the objects to in Easel during Play. */
-  addScene(objects: SceneObject[], root?: Entity): Entity {
+  addScene(objects: SceneObject[], root?: Entity, path: string | null = null): Entity {
     const added = this.create(objects);
     this.addComponents(objects, added.entities);
-    this.report({ kind: 'scene', objects, entities: added.entities, root: root ?? added.root });
+    const { entities } = added;
+    this.report({ kind: 'scene', path, objects, entities, root: root ?? added.root });
     added.root.enabled = true;
     return added.root;
   }

@@ -17,16 +17,25 @@ export function setup(app, game) {
     },
   });
 
+  // Only settings of the ready-made movement, which reads them from the file.
+  game.addComponent('easel-net:walk', { add: (_, data) => data });
+
   const scenes = new WeakSet();
-  game.onEntities(({ kind, root, objects, entities }) => {
+  game.onEntities(({ kind, path, root, objects, entities }) => {
+    if (kind === 'prefab') {
+      if (path && root.network && !root.network.isSpawned) {
+        network.prediction.addLocal(root.network, { prefab: path });
+      }
+      return;
+    }
     // Objects that are added in Easel during Play come with the same root. No server knows them.
-    if (kind !== 'scene' || scenes.has(root)) return;
+    if (scenes.has(root)) return;
     scenes.add(root);
-    network.addSceneEntities(objects, entities);
+    network.addSceneEntities(objects, entities, path);
   });
 
   // Also when Easel makes the body of a running game again.
   app.on('physics:body', (entity, body) => {
-    if (entity.network?.isRemote) body.setRemote(true);
+    if (entity.network?.isRemote || entity.network?.isPredicted) body.setRemote(true);
   });
 }

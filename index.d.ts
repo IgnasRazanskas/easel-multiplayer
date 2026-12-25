@@ -80,11 +80,19 @@ export class NetworkObject extends EventHandler {
   /** Whether this game decides where it is and what its variables are. Also true offline. */
   readonly hasAuthority: boolean;
   readonly isRemote: boolean;
+  /**
+   * Whether this game moves it at once, with the movement that its server runs too. Its "Predicted
+   * Movement" says which. The server corrects it, which fires `corrected` with metres.
+   */
+  readonly isPredicted: boolean;
+  /** Whether it stands on something. Only known while it is predicted. */
+  readonly isGrounded: boolean;
   set(name: string, value: unknown): boolean;
   set(vars: Record<string, unknown>): boolean;
   call(name: string, args?: unknown, to?: RpcTarget): boolean;
   /** The variables and calls of a package on this object. */
   scope(name: string): NetworkObjectScope;
+  /** What the player holds down, such as `{ x: 1, z: 0 }`. Predicted characters get it offline too. */
   sendInput(data: unknown): void;
   teleport(): void;
 }
@@ -110,7 +118,7 @@ export class Network extends EventHandler {
   readonly scene: string | null;
   /** The names of the packages that have code on the server. Empty while offline. */
   readonly serverPackages: readonly string[];
-  /** The time of the server, in seconds. */
+  /** The time of the server, in seconds. Lifts and doors that move by themselves go by it. */
   readonly time: number;
   /** Seconds that a message to the server and its answer take. */
   readonly latency: number;

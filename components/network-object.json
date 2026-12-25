@@ -14,6 +14,13 @@
       ]
     },
     { "name": "behaviour", "type": "string", "placeholder": "None" },
+    {
+      "name": "movement",
+      "type": "string",
+      "title": "Predicted Movement",
+      "placeholder": "None",
+      "default": ""
+    },
     { "name": "syncPosition", "type": "boolean", "default": true },
     { "name": "syncRotation", "type": "boolean", "default": true },
     { "name": "syncScale", "type": "boolean", "default": false }

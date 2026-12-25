@@ -4,6 +4,7 @@ const boolean = (v) => typeof v === 'boolean';
 const FIELDS = {
   authority: ['server', (v) => v === 'server' || v === 'owner'],
   behaviour: ['', (v) => typeof v === 'string'],
+  movement: ['', (v) => typeof v === 'string'],
   syncPosition: [true, boolean],
   syncRotation: [true, boolean],
   syncScale: [false, boolean],
