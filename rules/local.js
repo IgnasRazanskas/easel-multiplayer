@@ -1,6 +1,6 @@
-import { Quat, Vec3 } from 'playcanvas';
+import { Quat, Script, Vec3 } from 'playcanvas';
 import { showInPage } from './errors.js';
-import { kindOf, nameOf } from './marks.js';
+import { kindOf, nameOf, newStrayMark } from './marks.js';
 import { isMovement } from './movement.js';
 import { Rules } from './runtime.js';
 import { connectScript, LEFT_OUT, NetworkScript } from './script.js';
@@ -96,6 +96,10 @@ export class LocalRules {
         const script = isScript ? entity.script?.[name] : codeOf(type, entity);
         const hasRules = script instanceof NetworkScript;
         if (!isScript && !hasRules) continue;
+        // One that extends the class of another package can have the same tags for that one.
+        const isPlain = !hasRules && script && Object.getPrototypeOf(script.constructor) === Script;
+        const stray = isPlain && newStrayMark(script.constructor);
+        if (stray) console.error(`The script “${name}”: ${stray}`);
         if (hasRules && !object) {
           const where =
             kind === 'prefab'

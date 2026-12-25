@@ -91,6 +91,19 @@ function add(marks, { name, kind, static: isStatic, tags, parameters }) {
   }
 }
 
+/** Why the marks of a script do nothing, for a class without rules. Null if it has none, or if that was said before. */
+export function newStrayMark(type) {
+  if (checked.has(type)) return null;
+  checked.add(type);
+  for (const { name, tags } of type.scriptTags ?? []) {
+    const mark = MARKS.find((one) => one in tags);
+    if (mark) {
+      return `@${mark} above “${name}” does nothing. Its class has to be written with “extends NetworkScript”, which comes from 'easel-net'.`;
+    }
+  }
+  return null;
+}
+
 /** The problems of a class, only the first time that somebody asks. */
 export function newProblems(type) {
   if (checked.has(type)) return [];

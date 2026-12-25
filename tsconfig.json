@@ -10,7 +10,8 @@
     "resolveJsonModule": true,
     "skipLibCheck": true,
     "noEmit": true,
-    "types": []
+    "types": [],
+    "paths": { "easel-net": ["./index.d.ts"] }
   },
-  "include": ["editor", "test", "index.d.ts"]
+  "include": ["editor", "templates", "test", "index.d.ts"]
 }

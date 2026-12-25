@@ -29,6 +29,12 @@
       "server",
       "all",
       "owner"
+    ],
+    "scriptTemplates": [
+      {
+        "title": "Network Script",
+        "file": "templates/network-script.ts"
+      }
     ]
   },
   "scripts": {

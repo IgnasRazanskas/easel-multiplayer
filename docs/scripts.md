@@ -50,6 +50,8 @@ export class Chair extends NetworkScript {
 }
 ```
 
+**New Network Script** in the right-click menus of the Project panel, below **New Script**, makes a file like this to start from.
+
 The same file works in all ways to play. Nothing in it asks which one it is:
 
 - **Alone**, the rules run in the page. There is no server, no other program and no connection.
@@ -332,7 +334,16 @@ different:
 ## Mistakes and limits
 
 - An error in a rule stops only that function. The console says which script of which object it was, and where. The same error is
-  printed once in five seconds, with how often it happened.
+  printed once in five seconds, with how often it happened. From the server of Play, it is in the
+  [Server Console](multiplayer.md#server-console), and once also in the consoles of Easel and of the Play windows. A click on the place opens the line:
+
+  ```text
+  The script “chair” on “Chair” has an error: TypeError: Cannot read properties of undefined (reading 'id')
+      at Chair.sit (src/scripts/chair.ts:32:31)
+  ```
+
+- If the code outside of functions fails, such as `const title = document.title` at the top of a file, the server does not start, and says why.
+- A mark in a script that extends `Script` instead of `NetworkScript` does nothing. The console of the game says so.
 - On a server, a rule that runs for longer than a second is stopped, for example one with an endless loop, and so is one that needs more
   memory than the 256 MB that all rules have. Its script does not run again until the server starts anew, and the rest of the game goes on. A step has
   only 1/60 of a second, so everything slower than a few milliseconds makes the game stutter for everyone.

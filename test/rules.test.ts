@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
-import { Application, Entity, NullGraphicsDevice, Vec3 } from 'playcanvas';
+import { Application, Entity, NullGraphicsDevice, Script, Vec3 } from 'playcanvas';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { NetworkScript, type Network, type NetworkPlayer } from '../index.js';
+import { NewScript } from '../templates/network-script';
 import { bodyOf, FakeGame, type SceneObject } from './fake-game';
 import { Bag, bagOf } from './scripts/arena';
 
@@ -130,6 +131,38 @@ it('runs the rules in the game if nothing connects', async () => {
   expect(chair.spot).toEqual(new Vec3(5, 3, 0));
   expect(rulesOf('Chair')['chair']).not.toBe(chair);
   expect(errors).toEqual([]);
+});
+
+it('has a template that works as it is', async () => {
+  Object.assign(NewScript, { scriptTags: [synced('isOn'), server()('toggle')] });
+  const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+  register(NewScript, 'newScript');
+  game.addScene([object('Lamp', networked, { type: 'script:newScript' })]);
+  frame(3);
+  scriptOf<NewScript>(game.find('Lamp'), 'newScript').toggle();
+  await settle();
+  frame(3);
+  expect(log.mock.calls).toEqual([['Lamp is off'], ['Lamp is on']]);
+  expect(errors).toEqual([]);
+});
+
+it('says that marks need the right class, but not to scripts of other packages', () => {
+  class Door extends Script {
+    static scriptTags = [synced('isOpen'), server()('open')];
+  }
+  class Bot extends Script {}
+  class Guard extends Bot {
+    static scriptTags = [tag('function', { all: '' })('shout')];
+  }
+  register(Door as unknown as typeof NetworkScript, 'door');
+  register(Guard as unknown as typeof NetworkScript, 'guard');
+  const door = { type: 'script:door' };
+  game.addScene([object('A', networked, door), object('B', door, { type: 'script:guard' })]);
+  expect(errors).toEqual([
+    expect.stringMatching(
+      /^The script “door”: @synced above “isOpen” does nothing.*extends NetworkScript/,
+    ),
+  ]);
 });
 
 it('only lets rules change what is synced', () => {
