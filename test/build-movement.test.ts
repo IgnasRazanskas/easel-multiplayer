@@ -1,7 +1,18 @@
 import { beforeEach, expect, it, vi } from 'vitest';
 import type { RunOptions } from '../editor/easel';
-import { buildMovement } from '../editor/movement';
-import { BUILT, hasMovement, MOVEMENT, PAGE_CRATE, withIgnored } from '../movement-build.mjs';
+import { prepareMovement } from '../editor/movement';
+import {
+  BUILT,
+  hasMovement,
+  isCode,
+  MOVEMENT,
+  movesItself,
+  OWN_READY,
+  PAGE_CRATE,
+  READY,
+  RUST_SERVER,
+  withIgnored,
+} from '../movement-build.mjs';
 import { FakeEasel } from './fake-easel';
 
 const document = (network: object): string =>
@@ -12,14 +23,14 @@ const sync = vi.fn(() => Promise.resolve({ notes: ['A note.'], args: [] }));
 const onBuild = vi.fn();
 const build = (): Promise<string[]> => {
   const { signal } = new AbortController();
-  return buildMovement(fake.easel, { sync }, { signal, onBuild });
+  return prepareMovement(fake.easel, { sync }, { signal, onBuild });
 };
 
 beforeEach(() => {
   vi.clearAllMocks();
   fake = new FakeEasel();
   fake.project.set('public/prefabs/Player.prefab.json', document({ movement: 'easel-net/walk' }));
-  fake.project.set(PAGE_CRATE, '');
+  fake.project.set(RUST_SERVER, '').set(PAGE_CRATE, '');
   fake.run.mockImplementation(({ command }: RunOptions) => {
     if (command === '/bin/cargo') fake.project.set(BUILT, 'wasm');
     return Promise.resolve({ exitCode: 0, problem: null, output: '', errors: '' });
@@ -55,6 +66,45 @@ it('builds the movement for the game, and keeps it out of Git', async () => {
   expect(fake.project.get(`public/${MOVEMENT}`)).toBe('wasm');
   expect(fake.project.get('.gitignore')).toBe('');
   expect(withIgnored(ignored)).toBeNull();
+});
+
+it('takes the finished one for a game without Rust code', async () => {
+  fake.project.delete(RUST_SERVER);
+  fake.found.clear();
+  fake.own.set(READY, 'ready wasm');
+  vi.stubGlobal('fetch', (url: string) =>
+    Promise.resolve(new Response(fake.own.get(url.replace('own:', '')))),
+  );
+  expect(await build()).toEqual([]);
+  expect(fake.project.get('.gitignore')).toContain('/public/easel-net/');
+  expect(new TextDecoder().decode(fake.project.get(`public/${MOVEMENT}`) as never)).toBe(
+    'ready wasm',
+  );
+  expect(fake.run).not.toHaveBeenCalled();
+
+  // It belongs to the server that was made with it, which wins too.
+  fake.own.set(OWN_READY, 'own wasm');
+  await build();
+  expect(new TextDecoder().decode(fake.project.get(`public/${MOVEMENT}`) as never)).toBe(
+    'own wasm',
+  );
+  vi.unstubAllGlobals();
+});
+
+it('finds scripts that move a character, also in packages', async () => {
+  fake.project.set('public/prefabs/Player.prefab.json', document({}));
+  const code = 'class Runner {\n  predictedUpdate(mover, input, dt) {}\n}';
+  expect(movesItself(code)).toBe(true);
+  expect(movesItself('// It has no predictedUpdate(\nrun.predictedUpdate(mover);')).toBe(false);
+  expect(
+    ['a/b.ts', 'b.mjs', 'b.d.ts', 'b.test.ts', 'node_modules/a.js', 'a.json'].filter(isCode),
+  ).toEqual(['a/b.ts', 'b.mjs']);
+  fake.project.set('src/scripts/other.ts', 'class Other {}');
+  await build();
+  expect(onBuild).not.toHaveBeenCalled();
+  fake.link('robots', { 'src/robot.js': code });
+  await build();
+  expect(onBuild).toHaveBeenCalledOnce();
 });
 
 it('does nothing for a game without one, and does not need Rust for it', async () => {

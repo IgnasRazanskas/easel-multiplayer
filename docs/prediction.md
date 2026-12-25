@@ -19,8 +19,8 @@ It is off by default, and a game without it is as it was: nothing is built or lo
 
 ## A character that walks and jumps
 
-1. Add [the server](multiplayer.md#the-server), and the player prefab as in [Multiplayer](multiplayer.md#quick-start), with a Collider and a Character
-   Controller at its root. It needs no Rigidbody.
+1. Make the player prefab and a script that spawns it as in [Multiplayer](multiplayer.md#quick-start), with a Collider and a Character
+   Controller at the root of the prefab. It needs no Rigidbody.
 2. In its Network Object, choose authority **Server** and write `easel-net/walk` into **Predicted Movement**.
 3. **Add Component ▸ Network ▸ Walk** changes how fast it is. Without the component, the defaults count.
 4. A script says what the player holds down. It does not move the character:
@@ -340,7 +340,7 @@ The rules, which keep both sides together:
   its default, and numbers are never infinite. Check their size: a modified game can send anything.
 - `guess(&self, last)` says what the server goes on with while an input is late. By default the player still holds down the same. Leave out what should
   happen once, as the ready-made one does with `jump`.
-- The settings are fields of components: `settings.component("doors:lift")["speed"].as_f64()` for a component that a [package](multiplayer.md#extending-it) adds.
+- The settings are fields of components: `settings.component("doors:lift")["speed"].as_f64()` for a component that a [package](rust-server.md#extending-it) adds.
   A game has no components of its own, so give each kind a name and its numbers in `register`.
 
 ### On the server
@@ -365,10 +365,12 @@ that of the package in front: `movements.path("lift", …)` of `doors` is `doors
 
 ## What builds it
 
-**Play**, **Build Game**, `npm run dev` and `npm run build` make `public/easel-net/movement.wasm` from `server/`, if a scene or prefab in `public/` or of
-a package has a Predicted Movement. That takes a minute or two the first time, and a moment if nothing changed. The file is about 1.1 MB, 0.4 MB
+Predicted movement runs as WebAssembly, in games that are played alone too. **Play**, **Build Game**, `npm run dev` and `npm run build` put it in `public/easel-net/movement.wasm`, if a scene or prefab in `public/` or of
+a package has a Predicted Movement, or a script has a function `predictedUpdate`. A finished file comes with this package, so that needs no Rust. The file is about 1.2 MB, 0.4 MB
 compressed, and only games that need it load it. Do not commit it: making it adds `/public/easel-net/` to the `.gitignore` of the
 project.
+
+A game with [a server in Rust](rust-server.md) gets one that is compiled from `server/`, with its own movements and those of its packages. That takes a minute or two the first time, and a moment if nothing changed:
 
 - It needs [Rust](https://rustup.rs), like the server. What it needs beside that, `rustup target add wasm32-unknown-unknown`, is installed by itself if Rust came from rustup.
 - **Play** waits for it as for the server. If it cannot be built, a notification says why, and the game starts without prediction.
@@ -396,7 +398,6 @@ later than it says, which others see as a small jump.
 
 A game that is not connected runs the same movement alone, so the same scripts and prefabs work for a single player. Lifts and doors move by the time of the game, and the character pushes networked
 objects with a Dynamic Rigidbody. `entity.network.set('openedAt', app.network.time)` opens a door there. After `entity.setPosition(…)`, call `entity.network.teleport()`.
-It needs `server/` in the project for the code, but no running server.
 
 ## What is not possible yet
 
