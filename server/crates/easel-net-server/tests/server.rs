@@ -6,6 +6,7 @@ use easel_net::{
     Channel, ClientEvent, ClientTransport, Packet, PeerId, ServerEvent, ServerMessage,
     ServerTransport, PROTOCOL_VERSION,
 };
+use easel_net_client::math::Vec3;
 use easel_net_client::{Client, Event, RpcTarget};
 use easel_net_server::{json, App, Behaviour, Config, Game, ObjectId, PlayerId, Server, Value, World};
 use std::collections::HashMap;
@@ -125,17 +126,24 @@ impl Project {
         (self.server_with(transport), network)
     }
 
-    fn server_with(&self, transport: impl ServerTransport + 'static) -> Server {
-        let config = Config {
+    fn config(&self) -> Config {
+        Config {
             public: self.0.clone(),
             player_prefab: Some(PLAYER.to_string()),
             max_players: 2,
             ..Config::default()
-        };
+        }
+    }
+
+    fn server_with(&self, transport: impl ServerTransport + 'static) -> Server {
+        self.server_as(&self.config(), transport)
+    }
+
+    fn server_as(&self, config: &Config, transport: impl ServerTransport + 'static) -> Server {
         let app = App::new(|| TestGame)
             .behaviour("crate", || Crate { health: 10 })
             .behaviour("driven", || Driven);
-        app.server(&config, vec![Box::new(transport)]).unwrap()
+        app.server(config, vec![Box::new(transport)]).unwrap()
     }
 }
 
@@ -284,6 +292,29 @@ fn only_takes_from_owners_what_is_theirs() {
     let events = bob.poll();
     assert!(events.contains(&Event::Despawned(id)));
     assert!(events.contains(&Event::PlayerLeft(ada.player())));
+}
+
+#[test]
+fn says_where_things_are_as_exactly_as_the_settings_want() {
+    let project = Project::new("precision");
+    let (transport, network) = MemoryNetwork::create();
+    let config = Config {
+        precision: 0.25,
+        ..project.config()
+    };
+    let mut server = project.server_as(&config, transport);
+    let (mut ada, _) = join(&mut server, &network, "Ada");
+    let (mut bob, _) = join(&mut server, &network, "Bob");
+    let id = ada.owned()[0];
+    let turned = easel_net_server::math::NO_ROTATION;
+    let mut see = |ada: &mut Client, position: Vec3| {
+        ada.move_to(id, position, turned);
+        ticks(&mut server, 4);
+        bob.poll();
+        bob.object(id).unwrap().position
+    };
+    assert_eq!(see(&mut ada, [8.1, 2.0, -1.3]), [8.0, 2.0, -1.25]);
+    assert_eq!(see(&mut ada, [8.3, 2.0, -1.3]), [8.25, 2.0, -1.25]);
 }
 
 #[test]

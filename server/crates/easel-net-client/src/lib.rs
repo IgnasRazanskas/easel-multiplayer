@@ -25,7 +25,7 @@ use easel_net::packed::unpack;
 use easel_net::packet::{channel_of, decode, encode, encode_quick, encode_transforms};
 use easel_net::websocket::WebSocketClient;
 use easel_net::{
-    ClientEvent, ClientMessage, ClientTransport, Packet, ServerMessage, Transform, Vars,
+    ClientEvent, ClientMessage, ClientTransport, Packet, Precision, ServerMessage, Transform, Vars,
     PROTOCOL_VERSION,
 };
 use std::collections::{BTreeMap, HashMap};
@@ -64,6 +64,8 @@ pub struct Client {
     transport: Box<dyn ClientTransport>,
     hello: ClientMessage,
     player: PlayerId,
+    /// How exactly the server wants to know where things are.
+    precision: Precision,
     is_ready: bool,
     players: BTreeMap<PlayerId, PlayerInfo>,
     objects: BTreeMap<ObjectId, SpawnData>,
@@ -90,6 +92,7 @@ impl Client {
                 data,
             },
             player: 0,
+            precision: Precision::default(),
             is_ready: false,
             players: BTreeMap::new(),
             objects: BTreeMap::new(),
@@ -183,9 +186,13 @@ impl Client {
     fn read(&mut self, message: ServerMessage, events: &mut Vec<Event>) {
         match message {
             ServerMessage::Welcome {
-                player, players, ..
+                player,
+                players,
+                precision,
+                ..
             } => {
                 self.player = player;
+                self.precision = Precision::of(precision);
                 self.players = players.into_iter().map(|p| (p.id, p)).collect();
             }
             ServerMessage::Reject { reason } => {
@@ -276,7 +283,8 @@ impl Client {
             scale: None,
             teleport,
         };
-        for packet in encode_transforms(self.start.elapsed().as_secs_f64(), &[transform]) {
+        let time = self.start.elapsed().as_secs_f64();
+        for packet in encode_transforms(time, self.precision, &[transform]) {
             self.send(&packet);
         }
     }

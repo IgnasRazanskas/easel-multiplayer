@@ -17,7 +17,6 @@ export const PACKED = 6;
 
 /** Small enough to not be split up on the way. */
 const MAX_PACKET = 1150;
-const HEADER = 1 + 8 + 2;
 /** Bytes that a `PACKED` can become. A small one could say that it has gigabytes in it. */
 const MAX_UNPACKED = 16 * 1024 * 1024;
 
@@ -25,6 +24,15 @@ const POSITION = 1;
 const ROTATION = 2;
 const SCALE = 4;
 const TELEPORT = 8;
+/** The rotation is only around the Y axis. */
+const UPRIGHT = 16;
+/** Metres, about half a millimetre. */
+export const PRECISION = 1 / 2048;
+/** Numbers count exactly up to twice this. */
+const MOST_STEPS = 2 ** 52;
+/** Steps of a part of a rotation, on each side of zero. What leans less than half of one stands upright. */
+const TURN_STEPS = 16383;
+const LEAN = 0.00002;
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
@@ -38,50 +46,104 @@ export function encodeMessage(message, kind = MESSAGE) {
   return packet;
 }
 
-const sizeOf = ({ position, rotation, scale }) =>
-  5 + (position ? 12 : 0) + (rotation ? 16 : 0) + (scale ? 12 : 0);
-
-/** Packs where objects are, into as many packets as that takes. */
-export function encodeTransforms(time, transforms) {
+/**
+ * Packs where objects are, into as many packets as that takes. `rounding.rs` says why it is rounded.
+ * @param {number} [precision] - How exactly, in metres.
+ */
+export function encodeTransforms(time, transforms, precision = PRECISION) {
+  const digits = Math.min(21, Math.max(-10, Math.ceil(-Math.log2(precision))));
   const packets = [];
-  for (let start = 0; start < transforms.length;) {
-    let size = HEADER;
-    let end = start;
-    while (
-      end < transforms.length &&
-      (end === start || size + sizeOf(transforms[end]) <= MAX_PACKET)
-    )
-      size += sizeOf(transforms[end++]);
-    packets.push(writeTransforms(time, transforms.slice(start, end), size));
-    start = end;
+  let previous = 0;
+  for (const transform of transforms) {
+    const packet = packets.at(-1);
+    const bytes = writeTransform(transform, packet ? previous : 0, digits);
+    previous = transform.id;
+    if (packet && packet.length + bytes.length <= MAX_PACKET) packet.push(...bytes);
+    else packets.push([...headerOf(time, digits), ...writeTransform(transform, 0, digits)]);
   }
-  return packets;
+  return packets.map((packet) => Uint8Array.from(packet));
 }
 
-function writeTransforms(time, transforms, size) {
-  const view = new DataView(new ArrayBuffer(size));
+function headerOf(time, digits) {
+  const view = new DataView(new ArrayBuffer(10));
   view.setUint8(0, TRANSFORMS);
   view.setFloat64(1, time, true);
-  view.setUint16(9, transforms.length, true);
-  let at = HEADER;
-  for (const { id, position, rotation, scale, teleport } of transforms) {
-    view.setUint32(at, id, true);
-    view.setUint8(
-      at + 4,
-      (position ? POSITION : 0) |
-        (rotation ? ROTATION : 0) |
-        (scale ? SCALE : 0) |
-        (teleport ? TELEPORT : 0),
-    );
-    at += 5;
-    for (const values of [position, rotation, scale]) {
-      for (const value of values ?? []) {
-        view.setFloat32(at, value, true);
-        at += 4;
-      }
-    }
-  }
+  view.setInt8(9, digits);
   return new Uint8Array(view.buffer);
+}
+
+function writeTransform({ id, position, rotation, scale, teleport }, previous, digits) {
+  const bytes = [];
+  writeNumber(bytes, id - previous);
+  const isPlace = position?.every(Number.isFinite) ?? false;
+  const turned = rotation && writeRotation(rotation);
+  bytes.push(
+    (isPlace ? POSITION : 0) |
+      (rotation ? ROTATION : 0) |
+      (scale ? SCALE : 0) |
+      (teleport ? TELEPORT : 0) |
+      (turned?.length === 2 ? UPRIGHT : 0),
+  );
+  for (const value of isPlace ? position : []) {
+    const steps = round(value * 2 ** digits);
+    writeNumber(bytes, Math.min(MOST_STEPS, Math.max(-MOST_STEPS, steps)));
+  }
+  if (turned) bytes.push(...turned);
+  if (scale) bytes.push(...new Uint8Array(Float32Array.from(scale).buffer));
+  return bytes;
+}
+
+/** Like in Rust: half a step goes away from zero. */
+const round = (value) => Math.sign(value) * Math.round(Math.abs(value));
+
+/** A whole number, seven bits in each byte. The lowest bit is the sign. */
+function writeNumber(bytes, value) {
+  let rest = value < 0 ? -value * 2 - 1 : value * 2;
+  while (rest >= 0x80) {
+    bytes.push((rest % 0x80) + 0x80);
+    rest = Math.floor(rest / 0x80);
+  }
+  bytes.push(rest);
+}
+
+/** Two bytes if it is only around the Y axis, and six otherwise. See `Turned` in `rounding.rs`. */
+function writeRotation(rotation) {
+  const size = Math.hypot(...rotation);
+  const parts = size > 0.0001 ? rotation.map((part) => part / size) : [0, 0, 0, 1];
+  const [x, y, z, w] = parts;
+  if (Math.abs(x) < LEAN && Math.abs(z) < LEAN) {
+    const steps = round((Math.atan2(y, w) / Math.PI) * 65536);
+    return [steps & 0xff, (steps >> 8) & 0xff];
+  }
+  const sizes = parts.map(Math.abs);
+  const largest = sizes.indexOf(Math.max(...sizes));
+  const sign = Math.sign(parts[largest]);
+  let bits = largest;
+  for (const [i, part] of parts.entries()) {
+    if (i === largest) continue;
+    const steps = round(part * sign * Math.SQRT2 * TURN_STEPS);
+    bits = bits * 0x8000 + Math.min(TURN_STEPS, Math.max(-TURN_STEPS, steps)) + TURN_STEPS;
+  }
+  return Array.from({ length: 6 }, (_, i) => Math.floor(bits / 0x100 ** i) % 0x100);
+}
+
+function readRotation(view, at, isUpright) {
+  if (isUpright) {
+    const half = (view.getInt16(at, true) * Math.PI) / 65536;
+    return [0, Math.sin(half), 0, Math.cos(half)];
+  }
+  let bits = view.getUint32(at, true) + view.getUint16(at + 4, true) * 0x100000000;
+  const largest = Math.floor(bits / 0x8000 ** 3) & 3;
+  const parts = [0, 0, 0, 0];
+  let rest = 1;
+  for (const i of [3, 2, 1, 0]) {
+    if (i === largest) continue;
+    parts[i] = ((bits % 0x8000) - TURN_STEPS) / TURN_STEPS / Math.SQRT2;
+    rest -= parts[i] ** 2;
+    bits = Math.floor(bits / 0x8000);
+  }
+  parts[largest] = Math.sqrt(Math.max(0, rest));
+  return parts;
 }
 
 /**
@@ -99,23 +161,30 @@ export function decodePacket(data) {
   if (packet[0] === INPUTS) return { inputs: view.getUint32(1, true) };
   if (packet[0] !== TRANSFORMS) throw new Error(`Unknown packet ${packet[0]}`);
   const time = view.getFloat64(1, true);
-  const count = view.getUint16(9, true);
-  let at = HEADER;
-  const read = (length) =>
-    Array.from({ length }, () => {
-      const value = view.getFloat32(at, true);
-      at += 4;
-      return value;
-    });
+  const step = 2 ** -view.getInt8(9);
+  let at = 10;
+  const readNumber = () => {
+    let value = 0;
+    for (let place = 1; ; place *= 0x80) {
+      const byte = view.getUint8(at++);
+      value += (byte % 0x80) * place;
+      if (byte < 0x80) return value % 2 ? -(value + 1) / 2 : value / 2;
+    }
+  };
+  const readThree = (read) => [read(), read(), read()];
   const transforms = [];
-  for (let i = 0; i < count; i++) {
-    const id = view.getUint32(at, true);
-    const flags = view.getUint8(at + 4);
-    at += 5;
+  let id = 0;
+  while (at < view.byteLength) {
+    id += readNumber();
+    const flags = view.getUint8(at++);
     const transform = { id };
-    if (flags & POSITION) transform.position = read(3);
-    if (flags & ROTATION) transform.rotation = read(4);
-    if (flags & SCALE) transform.scale = read(3);
+    if (flags & POSITION) transform.position = readThree(() => readNumber() * step);
+    if (flags & ROTATION) {
+      const isUpright = (flags & UPRIGHT) !== 0;
+      transform.rotation = readRotation(view, at, isUpright);
+      at += isUpright ? 2 : 6;
+    }
+    if (flags & SCALE) transform.scale = readThree(() => view.getFloat32((at += 4) - 4, true));
     if (flags & TELEPORT) transform.teleport = true;
     transforms.push(transform);
   }

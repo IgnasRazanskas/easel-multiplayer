@@ -104,6 +104,8 @@ pub enum ServerMessage {
         player: PlayerId,
         tick_rate: u32,
         send_rate: u32,
+        /// How exactly positions are sent, in metres.
+        precision: f32,
         scene: String,
         time: f64,
         players: Vec<PlayerInfo>,

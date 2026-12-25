@@ -2,9 +2,10 @@
 //! same, and `tests/protocol-vectors.json` has packets that both are tested with.
 //!
 //! The first byte is the kind of the packet. Messages are JSON, which is easy to extend and to look
-//! at. Transforms are sent all the time, so they are packed: little endian, 32-bit floats.
+//! at. Transforms are sent all the time, so they are packed and [rounded](crate::rounding).
 
-use crate::math::{Quat, Vec3};
+use crate::math::{is_finite, Quat, Vec3};
+use crate::rounding::{Precision, Turned};
 use crate::transport::Channel;
 use crate::ObjectId;
 use serde::de::DeserializeOwned;
@@ -25,14 +26,15 @@ pub const PACKED: u8 = 6;
 
 /// Small enough to not be split up on the way.
 const MAX_TRANSFORMS_SIZE: usize = 1150;
-const HEADER: usize = 1 + 8 + 2;
 
 const POSITION: u8 = 1;
 const ROTATION: u8 = 2;
 const SCALE: u8 = 4;
 const TELEPORT: u8 = 8;
+/// The rotation is only around the Y axis.
+const UPRIGHT: u8 = 16;
 
-/// Where an object is. What is `None` is not synchronized.
+/// Where an object is. What is `None` is not synchronized. Others get it rounded.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Transform {
     pub id: ObjectId,
@@ -151,70 +153,74 @@ fn encode_as<M: Serialize>(kind: u8, message: &M) -> Vec<u8> {
 }
 
 /// Packs transforms into as many packets as that takes.
-pub fn encode_transforms(time: f64, transforms: &[Transform]) -> Vec<Vec<u8>> {
-    let mut packets = Vec::new();
-    let mut start = 0;
-    while start < transforms.len() {
-        let mut size = HEADER;
-        let mut end = start;
-        while end < transforms.len() {
-            let next = size + size_of(&transforms[end]);
-            if end > start && next > MAX_TRANSFORMS_SIZE {
-                break;
+pub fn encode_transforms(
+    time: f64,
+    precision: Precision,
+    transforms: &[Transform],
+) -> Vec<Vec<u8>> {
+    let mut packets: Vec<Vec<u8>> = Vec::new();
+    let mut previous = 0;
+    for transform in transforms {
+        if let Some(packet) = packets.last_mut() {
+            let size = packet.len();
+            write_transform(packet, precision, previous, transform);
+            previous = transform.id;
+            if packet.len() <= MAX_TRANSFORMS_SIZE {
+                continue;
             }
-            size = next;
-            end += 1;
+            packet.truncate(size);
         }
-        packets.push(write_transforms(time, &transforms[start..end], size));
-        start = end;
+        let mut packet = vec![TRANSFORMS];
+        packet.extend(time.to_le_bytes());
+        packet.push(precision.byte());
+        write_transform(&mut packet, precision, 0, transform);
+        previous = transform.id;
+        packets.push(packet);
     }
     packets
 }
 
-fn size_of(transform: &Transform) -> usize {
-    let part = |is_there: bool, size: usize| if is_there { size } else { 0 };
-    5 + part(transform.position.is_some(), 12)
-        + part(transform.rotation.is_some(), 16)
-        + part(transform.scale.is_some(), 12)
+/// * `previous` - The id before it in the same packet. They mostly follow each other, and small numbers
+///   take one byte.
+fn write_transform(
+    packet: &mut Vec<u8>,
+    precision: Precision,
+    previous: ObjectId,
+    transform: &Transform,
+) {
+    write_number(packet, i64::from(transform.id) - i64::from(previous));
+    let position = transform.position.filter(|position| is_finite(position));
+    let turned = transform.rotation.map(Turned::of);
+    let mut flags = 0;
+    let mut flag = |bit: u8, is_set: bool| flags |= if is_set { bit } else { 0 };
+    flag(POSITION, position.is_some());
+    flag(ROTATION, turned.is_some());
+    flag(SCALE, transform.scale.is_some());
+    flag(TELEPORT, transform.teleport);
+    flag(UPRIGHT, matches!(turned, Some(Turned::Upright(_))));
+    packet.push(flags);
+    for value in position.iter().flatten() {
+        write_number(packet, precision.steps(*value));
+    }
+    match turned {
+        Some(Turned::Upright(steps)) => packet.extend(steps.to_le_bytes()),
+        Some(Turned::Any(bits)) => packet.extend(&bits.to_le_bytes()[..6]),
+        None => {}
+    }
+    for value in transform.scale.iter().flatten() {
+        packet.extend(value.to_le_bytes());
+    }
 }
 
-fn write_transforms(time: f64, transforms: &[Transform], size: usize) -> Vec<u8> {
-    let mut packet = Vec::with_capacity(size);
-    packet.push(TRANSFORMS);
-    packet.extend_from_slice(&time.to_le_bytes());
-    packet.extend_from_slice(&(transforms.len() as u16).to_le_bytes());
-    for transform in transforms {
-        packet.extend_from_slice(&transform.id.to_le_bytes());
-        let mut flags = 0;
-        if transform.position.is_some() {
-            flags |= POSITION;
-        }
-        if transform.rotation.is_some() {
-            flags |= ROTATION;
-        }
-        if transform.scale.is_some() {
-            flags |= SCALE;
-        }
-        if transform.teleport {
-            flags |= TELEPORT;
-        }
-        packet.push(flags);
-        let mut write = |values: &[f32]| {
-            for value in values {
-                packet.extend_from_slice(&value.to_le_bytes());
-            }
-        };
-        if let Some(position) = &transform.position {
-            write(position);
-        }
-        if let Some(rotation) = &transform.rotation {
-            write(rotation);
-        }
-        if let Some(scale) = &transform.scale {
-            write(scale);
-        }
+/// Writes a whole number in as few bytes as it needs: seven bits in each, and whether more follow. The
+/// lowest bit is the sign.
+fn write_number(packet: &mut Vec<u8>, value: i64) {
+    let mut rest = (value << 1 ^ value >> 63) as u64;
+    while rest >= 0x80 {
+        packet.push(rest as u8 | 0x80);
+        rest >>= 7;
     }
-    packet
+    packet.push(rest as u8);
 }
 
 /// Reads a packet. The error says what is wrong with it, for the log.
@@ -243,21 +249,30 @@ pub fn decode<M: DeserializeOwned>(packet: &[u8]) -> Result<Packet<M>, String> {
 fn read_transforms<M>(bytes: &[u8]) -> Option<Packet<M>> {
     let mut reader = Reader(bytes);
     let time = f64::from_le_bytes(reader.take()?);
-    let count = u16::from_le_bytes(reader.take()?);
-    let mut transforms = Vec::with_capacity(count as usize);
-    for _ in 0..count {
-        let id = u32::from_le_bytes(reader.take()?);
-        let [flags] = reader.take::<1>()?;
+    let [precision] = reader.take()?;
+    let precision = Precision::from_byte(precision);
+    let mut transforms = Vec::new();
+    let mut id = 0;
+    while !reader.0.is_empty() {
+        id = (i64::from(id) + reader.number()?) as ObjectId;
+        let [flags] = reader.take()?;
         let mut transform = Transform {
             id,
             teleport: flags & TELEPORT != 0,
             ..Transform::default()
         };
         if flags & POSITION != 0 {
-            transform.position = Some(reader.floats()?);
+            let mut next = || Some(precision.value(reader.number()?));
+            transform.position = Some([next()?, next()?, next()?]);
         }
         if flags & ROTATION != 0 {
-            transform.rotation = Some(reader.floats()?);
+            let turned = if flags & UPRIGHT != 0 {
+                Turned::Upright(i16::from_le_bytes(reader.take()?))
+            } else {
+                let [a, b, c, d, e, f] = reader.take()?;
+                Turned::Any(u64::from_le_bytes([a, b, c, d, e, f, 0, 0]))
+            };
+            transform.rotation = Some(turned.rotation());
         }
         if flags & SCALE != 0 {
             transform.scale = Some(reader.floats()?);
@@ -279,6 +294,19 @@ impl Reader<'_> {
 
     fn words(&mut self, count: usize) -> Option<Vec<u32>> {
         (0..count).map(|_| self.take().map(u32::from_le_bytes)).collect()
+    }
+
+    /// See [`write_number`].
+    fn number(&mut self) -> Option<i64> {
+        let mut value = 0_u64;
+        for shift in (0..64).step_by(7) {
+            let [byte] = self.take()?;
+            value |= u64::from(byte & 0x7f) << shift;
+            if byte < 0x80 {
+                return Some((value >> 1) as i64 ^ -((value & 1) as i64));
+            }
+        }
+        None
     }
 
     fn floats<const N: usize>(&mut self) -> Option<[f32; N]> {

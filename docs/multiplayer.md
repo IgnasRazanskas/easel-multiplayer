@@ -347,9 +347,20 @@ computer. Phones that test the game and finished builds do not show it.
 | `playAlone`    | `true`                     | Whether a build of the game can be played [without a server](scripts.md#a-game-without-single-player)                    |
 | `packages`     | `{}`                       | Folders of packages by their names, relative to `server.json`, like `--package`: `{ "inventory": "../../inventory" }`    |
 | `sendRate`     | `20`                       | How often changes are sent, in times per second, up to 60                                                                |
+| `precision`    | `0.0005`                   | How exactly positions are sent, in metres. See [tiny and huge worlds](#tiny-and-huge-worlds)                             |
 | `steamApp`     | `480`                      | The number of the game on [Steam](#steam). 480 is for tests                                                              |
 
 Other fields are an error. `server.json` is looked for in the current folder, then next to the program.
+
+#### Tiny and huge worlds
+
+Games hear positions in steps of half a millimetre, and rotations to a hundredth of a degree. That suits worlds in which people are about 2 m tall,
+of any size: places further than 500 m from the middle only take a little more data. Set `precision` in `server.json` to other steps, in metres:
+
+- **Tiny things**, such as a game on a table with figures of 2 cm: `"precision": 0.00001`. In steps of half a millimetre, they would move in jerks.
+- **Huge things**, such as spaceships of 100 m that nobody sees from close up: `"precision": 0.01`, which takes less data.
+
+The server takes the next smaller power of two, so `0.0005` is 1/2048. Only what is sent is rounded: rules and physics go on with the exact numbers.
 
 ### On the command line
 
@@ -503,7 +514,7 @@ a game that already runs.
 Every player gets every networked object, wherever it is. These numbers are from one test on a fast desktop processor, with 50 bots
 and about 4,000 networked objects on a flat map, most of them at rest:
 
-- Each player gets about **180 kB a second**. A player who joins gets about 160 kB at once: everything that is there, compressed. The server packs
+- Each player gets about **70 kB a second**, most of it for the 250 characters that never stop. A player who joins gets about 160 kB at once: everything that is there, compressed. The server packs
   that on the side, so nobody else notices, also if all 50 join in the same moment.
 - The server needs about a third of its time, and no tick takes longer than it may. Objects at rest take turns to be sent again, in case a
   packet got lost: after about a second, and then twice as long each time, up to 16 seconds.

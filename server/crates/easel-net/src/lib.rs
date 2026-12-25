@@ -7,6 +7,7 @@ pub mod message;
 #[cfg(feature = "compression")]
 pub mod packed;
 pub mod packet;
+pub mod rounding;
 pub mod transport;
 #[cfg(feature = "websocket")]
 pub mod websocket;
@@ -15,6 +16,7 @@ pub use message::{
     Authority, ClientMessage, PlayerInfo, RpcTarget, ServerMessage, SpawnData, Vars,
 };
 pub use packet::{Packet, Transform};
+pub use rounding::Precision;
 pub use serde_json::{json, Value};
 pub use transport::{
     Channel, ClientEvent, ClientTransport, Error, PeerId, Relay, Result, ServerEvent,

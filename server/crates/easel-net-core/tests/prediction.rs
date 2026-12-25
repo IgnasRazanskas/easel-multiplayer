@@ -79,8 +79,13 @@ struct Test {
 
 impl Test {
     fn new(at: [f32; 3]) -> Self {
+        Self::with_precision(at, Config::default().precision)
+    }
+
+    fn with_precision(at: [f32; 3], precision: f32) -> Self {
         let config = Config {
             player_prefab: Some(PLAYER.to_string()),
+            precision,
             ..Config::default()
         };
         let mut code = Code::new(|| Nothing, Packages::default());
@@ -145,7 +150,7 @@ impl Test {
             let time = self.server.world().time();
             let transforms: Vec<_> = self.server.take_transforms();
             let transforms: Vec<_> = transforms.into_iter().map(|(_, own)| own).collect();
-            let mut packets = encode_transforms(time, &transforms);
+            let mut packets = encode_transforms(time, self.server.world().precision(), &transforms);
             let answers = self.server.take_answers();
             packets.extend(answers.iter().map(|(_, answer)| encode_answer(answer)));
             down.push_back(if is_lost(step + 1) {
@@ -281,7 +286,26 @@ fn is_not_thrown_by_a_character_that_walks_by() {
     );
     let largest = test.corrections.iter().map(|one| one.moved);
     let largest = largest.fold(0.0, f32::max);
-    assert!(largest < 0.3, "{largest} m");
+    // The other one moves on while the news of it is on its way.
+    assert!(largest < 0.35, "{largest} m");
+}
+
+#[test]
+fn stands_on_what_games_are_told() {
+    let mut test = Test::with_precision([3.0, 2.1, 0.0], 0.1);
+    let box_ = test.server.world().find("Crate").unwrap();
+    // Between two places that can be told.
+    let there = [3.03, 0.53, 0.02];
+    test.server
+        .world_mut()
+        .teleport(box_, there, [0.0, 0.0, 0.0, 1.0]);
+    test.run(90, 6, &Value::Null, |_| false);
+    test.corrections.clear();
+    test.run(60, 6, &Value::Null, |_| false);
+    assert!(test.place()[1] > 1.5, "it is not on the crate");
+    let moved = test.corrections.iter().map(|one| one.moved);
+    let largest = moved.fold(0.0, f32::max);
+    assert!(largest < 0.0001, "{largest} m");
 }
 
 #[test]

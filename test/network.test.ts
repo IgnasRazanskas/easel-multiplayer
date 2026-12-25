@@ -157,7 +157,16 @@ it('reads and writes the same packets as the Rust crates', () => {
   expect(others).toEqual([]);
   const bytes = hex.match(/../g)!.map((byte) => parseInt(byte, 16));
   expect([...packet!]).toEqual(bytes);
-  expect(decodePacket(Uint8Array.from(bytes))).toEqual({ time, transforms });
+  const read = decodePacket(Uint8Array.from(bytes));
+  expect(read.time).toBe(time);
+  for (const [i, { rotation, ...others }] of transforms.entries()) {
+    const { rotation: turned, ...exact } = read.transforms![i]!;
+    expect(exact).toEqual(others);
+    expect(turned?.length).toBe(rotation?.length);
+    // It is the same rotation if all parts have the other sign.
+    const sign = Math.sign((turned?.[3] ?? 1) * (rotation?.[3] ?? 1));
+    turned?.forEach((value, part) => expect(value * sign).toBeCloseTo(rotation![part]!, 4));
+  }
   // The server reads the rotations of scenes like the engine does.
   for (const { degrees, quaternion } of vectors.euler) {
     const [x, y, z] = degrees as [number, number, number];
@@ -166,7 +175,7 @@ it('reads and writes the same packets as the Rust crates', () => {
       expect(value).toBeCloseTo(quaternion[i]!, 5),
     );
   }
-  const many = Array.from({ length: 100 }, (_, id) => ({ id, position: [id, 0, 0] }));
+  const many = Array.from({ length: 300 }, (_, i) => ({ id: i * 100, position: [i, i, 1 - i] }));
   const packets = encodeTransforms(1, many);
   expect(packets.length).toBeGreaterThan(1);
   expect(Math.max(...packets.map((p) => p.length))).toBeLessThanOrEqual(1150);
@@ -176,6 +185,24 @@ it('reads and writes the same packets as the Rust crates', () => {
 /** Many messages in one packet, as a server sends them to someone who joins. */
 const pack = (messages: unknown): Uint8Array =>
   Buffer.concat([Buffer.from([PACKED]), deflateSync(JSON.stringify(messages))]);
+
+it('sends where things are as exactly as the server wants, in tiny and huge worlds', () => {
+  const sizeOf = (place: number, precision?: number): number => {
+    const position = [place, 0, -place];
+    const [packet] = encodeTransforms(1, [{ id: 1, position, rotation: [0, 1, 0, 0] }], precision);
+    const [read] = decodePacket(packet!).transforms!;
+    for (const [i, value] of read!.position!.entries()) {
+      expect(Math.abs(value - position[i]!)).toBeLessThanOrEqual((precision ?? 0.0005) / 2);
+    }
+    return packet!.length;
+  };
+  expect(sizeOf(300.123)).toBe(10 + 1 + 1 + 3 + 1 + 3 + 2);
+  expect(sizeOf(0.012345, 0.00001)).toBeLessThan(20);
+  expect(sizeOf(4.2e7, 10)).toBeLessThan(26);
+  // What is no place is left out, and does not become the middle of the world.
+  const [broken] = encodeTransforms(1, [{ id: 1, position: [NaN, 0, 0], rotation: [0, 0, 0, 0] }]);
+  expect(decodePacket(broken!).transforms).toEqual([{ id: 1, rotation: [0, 0, 0, 1] }]);
+});
 
 it('unpacks what was there, and lets what comes after it wait', async () => {
   const bytes = (hex: string): Uint8Array =>

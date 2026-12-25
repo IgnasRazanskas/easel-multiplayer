@@ -28,9 +28,12 @@ export interface Packet {
 }
 
 export function encodeMessage(message: object, kind?: number): Uint8Array<ArrayBuffer>;
+/** Metres. */
+export const PRECISION: number;
 export function encodeTransforms(
   time: number,
   transforms: readonly NetworkTransform[],
+  precision?: number,
 ): Uint8Array<ArrayBuffer>[];
 export function decodePacket(data: ArrayBuffer | Uint8Array): Packet;
 export function unpackMessages(packed: Uint8Array): Promise<Record<string, unknown>[]>;

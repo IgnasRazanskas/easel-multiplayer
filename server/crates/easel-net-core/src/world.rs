@@ -13,8 +13,9 @@ use easel_net::math::{
     add, inverse, is_finite, normalize_rotation, rotate, sub, turn, Quat, Vec3, NO_ROTATION,
 };
 use easel_net::packet::{Answer, Inputs};
+use easel_net::rounding;
 use easel_net::{
-    Authority, ObjectId, PlayerId, PlayerInfo, Result, ServerMessage, SpawnData, Transform, Value,
+    Authority, ObjectId, PlayerId, PlayerInfo, Precision, Result, ServerMessage, SpawnData, Transform, Value,
     Vars,
 };
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
@@ -156,6 +157,8 @@ struct Object {
     input: Value,
     input_seq: u32,
     sent: Option<Sent>,
+    /// Where games are told that it is, with the pose that this is about.
+    told: Option<((Vec3, Quat), (Vec3, Quat))>,
     /// Whether it was put somewhere at once, which games do not know yet.
     jumped: bool,
     /// The same, for the map of the next step.
@@ -203,6 +206,7 @@ pub struct World {
     map: Option<Map>,
     /// Steps that an input can be late.
     late_steps: Tick,
+    precision: Precision,
     objects: BTreeMap<ObjectId, Object>,
     players: BTreeMap<PlayerId, PlayerInfo>,
     spawn_points: Vec<Place>,
@@ -233,6 +237,7 @@ impl World {
             kinds,
             map: None,
             late_steps: (config.late_inputs.clamp(0.0, 1.0) / STEP).round() as Tick,
+            precision: Precision::of(config.precision),
             objects: BTreeMap::new(),
             players: BTreeMap::new(),
             spawn_points: Vec::new(),
@@ -266,6 +271,11 @@ impl World {
     /// Seconds since the server started.
     pub fn time(&self) -> f64 {
         self.tick as f64 * f64::from(STEP)
+    }
+
+    /// How exactly games hear where things are.
+    pub fn precision(&self) -> Precision {
+        self.precision
     }
 
     /// Path of the scene below the `public` folder.
@@ -764,6 +774,7 @@ impl World {
                     input: Value::Null,
                     input_seq: 0,
                     sent: None,
+                    told: None,
                     jumped: false,
                     jumps: false,
                     deaf_until: 0.0,
@@ -873,9 +884,9 @@ impl World {
         let Some(map) = &mut self.map else {
             return;
         };
-        for (&id, object) in &self.objects {
+        for (&id, object) in &mut self.objects {
             if is_new || new.contains(&id) {
-                let place = (object.pose.position, object.pose.rotation);
+                let place = object.told(self.precision);
                 let track = Track::known(self.tick as Tick, place);
                 if let Err(error) = map.add(&mut self.loader, &object.source, id, place, track) {
                     eprintln!("Predicted characters go through \"{}\": {error}", object.name);
@@ -886,13 +897,18 @@ impl World {
 
     fn spawn_data(&self, id: ObjectId) -> Option<SpawnData> {
         let object = self.objects.get(&id)?;
+        let Pose {
+            position, rotation, ..
+        } = object.pose;
         let (prefab, scene) = match &object.source {
             Source::Prefab(path) => (Some(path.clone()), None),
             Source::Scene(id) => (None, Some(id.clone())),
         };
-        let start = match &object.drive {
-            Some(Drive::Path(_, start)) => start,
-            _ => &object.pose,
+        let (position, rotation) = match &object.drive {
+            // Where a path is now follows from where it starts.
+            Some(Drive::Path(_, start)) => (start.position, start.rotation),
+            // As it is sent later, because games predict among what they know.
+            _ => (self.precision.position(position), rounding::rotation(rotation)),
         };
         Some(SpawnData {
             id,
@@ -900,9 +916,8 @@ impl World {
             scene,
             owner: object.owner,
             authority: object.settings.authority,
-            // Where a path is now follows from where it starts.
-            position: start.position,
-            rotation: start.rotation,
+            position,
+            rotation,
             scale: object.scale,
             vars: object.vars.clone(),
             predicted: matches!(object.drive, Some(Drive::Character(_)))
@@ -1123,8 +1138,7 @@ impl World {
                 characters.push(id);
             } else {
                 let is_jump = std::mem::take(&mut object.jumps);
-                let place = (object.pose.position, object.pose.rotation);
-                map.set_known(id, now, place, is_jump);
+                map.set_known(id, now, object.told(self.precision), is_jump);
             }
         }
         let mut pushes = Vec::new();
@@ -1138,7 +1152,7 @@ impl World {
                 let (position, rotation) = predicted.place();
                 object.pose.position = position;
                 object.pose.rotation = rotation;
-                map.set_known(id, now, (position, rotation), false); // nobody stands on it
+                map.set_known(id, now, object.told(self.precision), false); // nobody stands on it
             }
         }
         map.forget_before(now.saturating_sub(self.late_steps + 1));
@@ -1200,7 +1214,7 @@ impl World {
         let now = self.time();
         let mut transforms = Vec::new();
         for (&id, object) in &mut self.objects {
-            if let Some(transform) = object.outgoing(id, now) {
+            if let Some(transform) = object.outgoing(id, now, self.precision) {
                 let is_from_owner = object.is_moved_by_owner();
                 transforms.push((if is_from_owner { object.owner } else { 0 }, transform));
             }
@@ -1237,7 +1251,22 @@ impl Object {
         }
     }
 
-    fn outgoing(&mut self, id: ObjectId, now: f64) -> Option<Transform> {
+    /// Where games are told that it is. The server predicts among these places too, as anything else would
+    /// have to be corrected.
+    fn told(&mut self, precision: Precision) -> (Vec3, Quat) {
+        let place = (self.pose.position, self.pose.rotation);
+        if let Some((_, told)) = self.told.filter(|(of, _)| *of == place) {
+            return told;
+        }
+        let told = match self.drive {
+            Some(Drive::Path(..)) => place, // everybody works it out
+            _ => (precision.position(place.0), rounding::rotation(place.1)),
+        };
+        self.told = Some((place, told));
+        told
+    }
+
+    fn outgoing(&mut self, id: ObjectId, now: f64, precision: Precision) -> Option<Transform> {
         let settings = &self.settings;
         if !settings.sync_position && !settings.sync_rotation && !settings.sync_scale {
             return None;
@@ -1247,9 +1276,10 @@ impl Object {
         } = self.pose;
         let is_moved = self.jumped
             || self.sent.as_ref().map_or(true, |sent| {
-                (settings.sync_position && differs(&position, &sent.position))
-                    || (settings.sync_rotation && differs(&rotation, &sent.rotation))
-                    || (settings.sync_scale && differs(&self.scale, &sent.scale))
+                let half = precision.metres() / 2.0;
+                (settings.sync_position && differs(&position, &sent.position, half))
+                    || (settings.sync_rotation && differs(&rotation, &sent.rotation, 0.0001))
+                    || (settings.sync_scale && differs(&self.scale, &sent.scale, 0.0001))
             });
         let repeats = match &self.sent {
             _ if is_moved => 0,
@@ -1347,6 +1377,6 @@ fn collect_texts<'a>(value: &'a Value, texts: &mut HashSet<&'a str>) {
 }
 
 /// Whether a position, rotation or scale differs enough to send it.
-fn differs(a: &[f32], b: &[f32]) -> bool {
-    a.iter().zip(b).any(|(a, b)| (a - b).abs() > 0.0001)
+fn differs(a: &[f32], b: &[f32], enough: f32) -> bool {
+    a.iter().zip(b).any(|(a, b)| (a - b).abs() > enough)
 }

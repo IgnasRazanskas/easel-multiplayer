@@ -3,6 +3,7 @@ import {
   decodePacket,
   encodeMessage,
   encodeTransforms,
+  PRECISION,
   PROTOCOL_VERSION,
   QUICK,
   unpackMessages,
@@ -44,7 +45,7 @@ const onlyRules = (name) => () => {
 const same = (a, b) => a === b || JSON.stringify(a) === JSON.stringify(b);
 
 /** Whether a position, rotation or scale differs enough to send it. */
-const differs = (a, b) => a.some((value, i) => Math.abs(value - b[i]) > 0.0001);
+const differs = (a, b, enough = 0.0001) => a.some((value, i) => Math.abs(value - b[i]) > enough);
 
 /** The names of packages, which go in front of those of their variables and calls. */
 const PACKAGE_NAME = /^[a-z][a-z0-9_-]*$/;
@@ -382,7 +383,7 @@ export class NetworkObject extends EventHandler {
     const isMoved =
       this.jumped ||
       !sent ||
-      (syncPosition && differs(pose.position, sent.pose.position)) ||
+      (syncPosition && differs(pose.position, sent.pose.position, this.network.precision / 2)) ||
       (syncRotation && differs(pose.rotation, sent.pose.rotation)) ||
       (syncScale && differs(pose.scale, sent.pose.scale));
     if (!isMoved && sent.repeats <= 0 && now - sent.time < REFRESH) return null;
@@ -473,6 +474,8 @@ export class Network extends EventHandler {
   interpolation = null;
   companion = COMPANION;
   sendInterval = 1 / 20;
+  /** How exactly the server wants to know where things are, in metres. */
+  precision = PRECISION;
 
   /** @param game What Easel gives the package, to load and add prefabs with. */
   constructor(app, game) {
@@ -886,7 +889,8 @@ export class Network extends EventHandler {
       this.nextSend = now + this.sendInterval;
       for (const object of objects) object.flushVars();
       const transforms = objects.flatMap((object) => object.outgoing(now) ?? []);
-      for (const packet of encodeTransforms(now, transforms)) this.sendPacket(packet);
+      for (const packet of encodeTransforms(now, transforms, this.precision))
+        this.sendPacket(packet);
     }
     if (now >= this.nextPing) {
       this.nextPing = now + PING_INTERVAL;
@@ -935,11 +939,12 @@ class SpawnRecord {
 
 /** What to do with each message of the server. Newer servers can send others, which are ignored. */
 const HANDLERS = {
-  welcome(network, { player, sendRate, scene, time, players, packages = [] }) {
+  welcome(network, { player, sendRate, precision, scene, time, players, packages = [] }) {
     network.playerId = player;
     network.scene = scene;
     network.serverPackages = packages;
     network.sendInterval = 1 / sendRate;
+    network.precision = precision;
     network.offset = time - network.now();
     network.players = new Map(players.map((other) => [other.id, other]));
   },

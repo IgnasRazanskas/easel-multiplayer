@@ -14,6 +14,7 @@
       "player": 1,
       "tickRate": 60,
       "sendRate": 20,
+      "precision": 0.00048828125,
       "scene": "scenes/Main.scene.json",
       "time": 4.5,
       "players": [{ "id": 1, "name": "Ada", "data": null }]
@@ -24,6 +25,7 @@
       "player": 2,
       "tickRate": 60,
       "sendRate": 20,
+      "precision": 0.00048828125,
       "scene": "scenes/Main.scene.json",
       "time": 4.5,
       "players": [],
@@ -70,9 +72,14 @@
     "time": 1.5,
     "transforms": [
       { "id": 7, "position": [1, -2, 0.5], "rotation": [0, 0, 0, 1] },
-      { "id": 258, "position": [0, 0, 0], "scale": [2, 2, 2], "teleport": true }
+      { "id": 258, "position": [0, 0, 0], "scale": [2, 2, 2], "teleport": true },
+      {
+        "id": 9,
+        "position": [-70000.25, 0.00048828125, 33.125],
+        "rotation": [0.03813458, -0.18930786, 0.23929834, -0.95154852]
+      }
     ],
-    "hex": "02000000000000f83f020007000000030000803f000000c00000003f0000000000000000000000000000803f020100000d000000000000000000000000000000400000004000000040"
+    "hex": "02000000000000f83f0b0e138020ff3f80100000f6030d000000000000400000004000000040f10303ff87dc88010280a40857aa90e8226f"
   },
   "packed": {
     "messages": [

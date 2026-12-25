@@ -3,7 +3,10 @@
 use easel_net::math::from_euler;
 use easel_net::packed::{encode_packed, unpack};
 use easel_net::packet::{channel_of, decode, encode, encode_transforms, Packet};
-use easel_net::{json, Channel, ClientMessage, ServerMessage, Transform, Value, PROTOCOL_VERSION};
+use easel_net::{
+    json, rounding, Channel, ClientMessage, Precision, ServerMessage, Transform, Value,
+    PROTOCOL_VERSION,
+};
 use serde::de::DeserializeOwned;
 use serde::Serialize;
 
@@ -95,6 +98,7 @@ fn does_not_unpack_without_end() {
 fn packs_transforms_like_games_do() {
     let vectors = vectors();
     let bytes = bytes_of(&vectors["transforms"]["hex"]);
+    let turned = [0.03813458, -0.18930786, 0.23929834, -0.95154852];
     let transforms = [
         Transform {
             id: 7,
@@ -109,31 +113,48 @@ fn packs_transforms_like_games_do() {
             teleport: true,
             ..Transform::default()
         },
+        Transform {
+            id: 9,
+            position: Some([-70000.25, 0.00048828125, 33.125]),
+            rotation: Some(turned),
+            ..Transform::default()
+        },
     ];
-    assert_eq!(encode_transforms(1.5, &transforms), vec![bytes.clone()]);
-    let expected = Packet::Transforms {
-        time: 1.5,
-        transforms: transforms.to_vec(),
+    let precision = Precision::default();
+    assert_eq!(encode_transforms(1.5, precision, &transforms), vec![bytes.clone()]);
+    let mut expected = transforms.to_vec();
+    expected[2].rotation = Some(rounding::rotation(turned));
+    let read = |bytes: &[u8]| match decode::<ClientMessage>(bytes) {
+        Ok(Packet::Transforms { time, transforms }) => Some((time, transforms)),
+        Ok(other) => panic!("{other:?}"),
+        Err(_) => None,
     };
-    assert_eq!(decode::<ClientMessage>(&bytes).unwrap(), expected);
-    // Whatever a broken game sends is an error, not a crash.
-    for length in 0..bytes.len() {
-        assert!(decode::<ClientMessage>(&bytes[..length]).is_err());
-    }
+    assert_eq!(read(&bytes), Some((1.5, expected.clone())));
+    // Whatever a broken game sends is an error, not a crash. Only between two of them, it can end.
+    let whole: Vec<usize> = (0..bytes.len()).filter(|&end| read(&bytes[..end]).is_some()).collect();
+    assert_eq!(whole.len(), 3, "{whole:?}");
+    assert_eq!(read(&bytes[..whole[2]]), Some((1.5, expected[..2].to_vec())));
+    let endless = [&bytes[..10], &[0xff; 20]].concat();
+    assert_eq!(read(&endless), None);
 }
 
 #[test]
 fn splits_many_transforms() {
-    let transforms: Vec<Transform> = (0..100)
+    let transforms: Vec<Transform> = (0..300)
         .map(|id| Transform {
-            id,
-            position: Some([0.0; 3]),
+            id: id * 100,
+            position: Some([id as f32; 3]),
             ..Transform::default()
         })
         .collect();
-    let packets = encode_transforms(0.0, &transforms);
+    let packets = encode_transforms(0.0, Precision::default(), &transforms);
     assert!(packets.len() > 1);
     assert!(packets.iter().all(|packet| packet.len() <= 1150));
+    let read = packets.iter().flat_map(|packet| match decode::<ClientMessage>(packet) {
+        Ok(Packet::Transforms { transforms, .. }) => transforms,
+        other => panic!("{other:?}"),
+    });
+    assert_eq!(read.collect::<Vec<_>>(), transforms);
 }
 
 #[test]

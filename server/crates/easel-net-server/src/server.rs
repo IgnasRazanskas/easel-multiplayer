@@ -263,6 +263,7 @@ impl Server {
             player,
             tick_rate: TICK_RATE,
             send_rate: self.send_rate,
+            precision: self.world().precision().metres(),
             scene: self.world().scene().to_string(),
             time: self.world().time(),
             players: self.world().players().cloned().collect(),
@@ -359,18 +360,19 @@ impl Server {
 
     fn send_transforms(&mut self) {
         let time = self.world().time();
+        let precision = self.world().precision();
         let (own, by_players): (Vec<_>, Vec<_>) = self
             .simulation
             .take_transforms()
             .into_iter()
             .partition(|&(from, _)| from == 0);
         let own: Vec<Transform> = own.into_iter().map(|(_, transform)| transform).collect();
-        let own = encode_transforms(time, &own);
+        let own = encode_transforms(time, precision, &own);
         for (&player, &link) in &self.links {
             // Who moves an object knows best where it is.
             let others = by_players.iter().filter(|&&(from, _)| from != player);
             let others: Vec<Transform> = others.map(|&(_, transform)| transform).collect();
-            for packet in own.iter().chain(&encode_transforms(time, &others)) {
+            for packet in own.iter().chain(&encode_transforms(time, precision, &others)) {
                 send(&mut self.transports, &mut self.connections, link, packet);
             }
         }
