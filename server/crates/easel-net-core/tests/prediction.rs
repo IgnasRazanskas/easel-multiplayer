@@ -356,3 +356,28 @@ fn shows_what_stands_on_a_lift_where_the_lift_is() {
     let beside = ([5.0, 0.5, 8.0], rest);
     assert!(test.page.carry(box_, beside, 1.0, 1.5, 10.0).is_none());
 }
+
+#[test]
+fn goes_on_when_its_game_stops_to_predict() {
+    let mut test = Test::new([-10.0, 1.2, 0.0]);
+    let tell = |test: &mut Test, seq: u32| {
+        let data = json!({ "x": 1 });
+        let input = ClientMessage::Input {
+            id: test.own,
+            seq,
+            data,
+        };
+        test.server.receive(1, input);
+    };
+    tell(&mut test, 1);
+    test.run(60, 0, &json!({ "x": -1 }), |_| false);
+    assert!(test.place()[0] < -14.0, "it follows the predicted inputs");
+    assert_eq!(test.server.world().input(test.own), &Value::Null);
+    let from = test.place()[0];
+    for step in 0..90 {
+        // The first of these can be from before it predicted, and overtaken.
+        tell(&mut test, 2 + step);
+        test.server.tick();
+    }
+    assert!(test.place()[0] > from + 3.0);
+}

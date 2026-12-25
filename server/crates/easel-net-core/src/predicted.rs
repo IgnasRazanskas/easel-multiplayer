@@ -12,6 +12,8 @@ use std::collections::{BTreeMap, VecDeque};
 
 /// Inputs for steps further away than this are not taken.
 const MAX_AHEAD: Tick = 60;
+/// Steps without a packet after which a game may have stopped to predict.
+const SILENCE: Tick = 30;
 
 /// A character before a step.
 #[derive(Clone)]
@@ -31,6 +33,8 @@ pub struct Predicted {
     before: Option<(Tick, Vec<u32>)>,
     /// The newest step that an input came for. None if its player does not predict.
     newest: Option<Tick>,
+    /// The step in which the last of them came.
+    heard: Tick,
     /// The first step that ran with a guess, and has its input now.
     changed: Option<Tick>,
     is_jumped: bool,
@@ -55,6 +59,7 @@ impl Predicted {
             inputs: BTreeMap::new(),
             before: None,
             newest: None,
+            heard: tick,
             changed: None,
             is_jumped: false,
             lost: 0,
@@ -119,11 +124,22 @@ impl Predicted {
         }
     }
 
-    pub fn receive(&mut self, inputs: Inputs) {
+    /// The game sent what its player holds down in the way of those that do not predict. If it predicted
+    /// until now, that failed.
+    pub fn stop_if_silent(&mut self) {
+        if self.newest.is_some() && self.now().tick > self.heard + SILENCE {
+            self.forget_inputs();
+        }
+    }
+
+    /// Gives whether these are the first, so that its game predicts from now on.
+    pub fn receive(&mut self, inputs: Inputs) -> bool {
         if inputs.size != self.movement.input_size() {
-            return; // of a game with other movement
+            return false; // of a game with other movement
         }
         let now = self.now().tick;
+        self.heard = now;
+        let is_first = self.newest.is_none();
         let first_open = self.moments[0].tick;
         if self.newest.is_none() {
             self.newest = Some(first_open);
@@ -136,7 +152,7 @@ impl Predicted {
         for (count, input) in inputs.runs {
             for _ in 0..count {
                 if tick > now + MAX_AHEAD {
-                    return;
+                    return is_first;
                 }
                 // What came first counts, so nobody can change their mind.
                 if tick >= first_open && !self.inputs.contains_key(&tick) {
@@ -149,6 +165,7 @@ impl Predicted {
                 tick = tick.saturating_add(1);
             }
         }
+        is_first
     }
 
     /// * `window` - Steps that an input can be late.

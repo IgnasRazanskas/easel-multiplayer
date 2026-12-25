@@ -443,7 +443,8 @@ impl World {
         self.send_call(Audience::One(player), 0, name, args.into(), 0);
     }
 
-    /// What the owner holds down, as it gave `network.sendInput`. Null until it did.
+    /// What the owner holds down, as it gave `network.sendInput`. Null until it did, and for a character
+    /// that its game predicts: only its movement gets that, step by step.
     pub fn input(&self, id: ObjectId) -> &Value {
         self.objects.get(&id).map_or(&NULL, |object| &object.input)
     }
@@ -920,6 +921,9 @@ impl World {
             if object.owner == player && seq > object.input_seq {
                 object.input_seq = seq;
                 object.input = data;
+                if let Some(Drive::Character(predicted)) = &mut object.drive {
+                    predicted.stop_if_silent();
+                }
             }
         }
     }
@@ -929,7 +933,9 @@ impl World {
             if let (true, Some(Drive::Character(predicted))) =
                 (object.owner == player, &mut object.drive)
             {
-                predicted.receive(inputs);
+                if predicted.receive(inputs) {
+                    object.input = Value::Null; // only how it was before its game predicted
+                }
             }
         }
     }
