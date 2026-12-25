@@ -3,7 +3,7 @@ import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { delimiter, join } from 'node:path';
-import { ADD_TARGET, BUILD, BUILD_ENV, findMovement } from '../movement-build.js';
+import { ADD_TARGET, BUILD, BUILD_ENV, BUILT } from '../movement-build.js';
 
 const server = join(import.meta.dirname, '../server');
 // Where rustup puts Cargo, as not every terminal knows it.
@@ -18,10 +18,9 @@ export const canBuild = !!process.env.CI || run('cargo', ['--version']).status =
 
 export function buildMovement() {
   run('rustup', ADD_TARGET);
-  const { stdout, stderr } = run('cargo', BUILD);
-  const file = findMovement(stdout);
-  if (!file) throw new Error(stderr);
-  return new Uint8Array(readFileSync(file));
+  const { status, stderr } = run('cargo', BUILD);
+  if (status !== 0) throw new Error(stderr);
+  return new Uint8Array(readFileSync(join(import.meta.dirname, '..', BUILT)));
 }
 
 export const readCourse = (name) => readFileSync(join(import.meta.dirname, 'course', name));

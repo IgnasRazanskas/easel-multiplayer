@@ -149,6 +149,11 @@ export class FakeEasel {
         return { remove: () => undefined };
       },
     },
+    assets: {
+      list: () =>
+        this.list('public', true).map(({ path, size }) => ({ path: path.slice(7), size })),
+      readText: (path: string) => this.readText(`public/${path}`),
+    },
     packages: {
       linked: () => [
         ...[{ name: 'easel-net', folder: '/packages/easel-net', needs: [], components: [] }],

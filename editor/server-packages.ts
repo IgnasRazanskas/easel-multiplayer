@@ -1,14 +1,20 @@
 import type { Easel, LinkedPackage } from './easel';
 import { CRATES, hasServer, LIST_FILE, SERVER } from './server-files';
 
+/** How characters move that games predict. The game's own is a crate in this folder. */
+const OWN_MOVEMENT = `${SERVER}/movement`;
+const OWN_MOVEMENT_CRATE = 'game-movement';
+
 /**
  * The code that other packages have for the server. A package brings it as Rust crates in its `server/`
  * folder, and they are copied to the project like the crates of this package, so that the server can be
- * compiled without Easel. `easel-packages`, which is written here, puts them into the server.
+ * compiled without Easel. `easel-packages`, which is written here, puts them into the server, and
+ * `easel-movements` those that say how characters move, which the page of the game runs too.
  */
 
 /** The crate that names all the others. */
 const LIST = `${CRATES}/easel-packages`;
+const MOVEMENTS = `${CRATES}/easel-movements`;
 /** A server from before packages could have code for it does not have this crate. */
 const CORE = `${CRATES}/easel-net-core/Cargo.toml`;
 const CRATE_NAME = /^[a-z][a-z0-9_-]*$/;
@@ -21,7 +27,7 @@ interface ServerPackage {
   name: string;
   title: string;
   version: string;
-  /** The folders of its crates, of which one is `<name>-server`. */
+  /** The folders of its crates, of which one is `<name>-server` or `<name>-movement`. */
   crates: string[];
 }
 
@@ -122,7 +128,13 @@ async function syncPackages(easel: Parts): Promise<SyncedPackages> {
     next.components.push(...known);
   }
 
-  for (const [path, text] of listFiles(next)) {
+  const files = [...listFiles(next)];
+  const own = await ownMovement(easel);
+  if (await exists(easel, `${MOVEMENTS}/Cargo.toml`)) files.push(...listMovements(next, own));
+  else if (own || movementsOf(next).length > 0) {
+    throw new Error(`The server is too old for Predicted Movement. ${UPDATE}`);
+  }
+  for (const [path, text] of files) {
     if ((await readText(easel, path)) !== text) await easel.files.write(path, text);
   }
   const wanted = new Set(next.packages.flatMap(({ crates }) => crates));
@@ -149,9 +161,10 @@ function checkCrates(
   crates: readonly string[],
   others: readonly ServerPackage[],
 ): void {
-  const main = `${name}-server`;
-  if (!crates.includes(main)) {
-    throw new Error(`${title} has crates in its server/ folder, but none called ${main}.`);
+  if (!crates.includes(`${name}-server`) && !crates.includes(`${name}-movement`)) {
+    throw new Error(
+      `${title} has crates in its server/ folder, but none called ${name}-server or ${name}-movement.`,
+    );
   }
   for (const crate of crates) {
     if (!CRATE_NAME.test(crate) || !crate.startsWith(`${name}-`)) {
@@ -170,6 +183,11 @@ function checkCrates(
 
 const toRust = (crate: string): string => crate.replaceAll('-', '_');
 
+/** The name of a crate, from its Cargo.toml. */
+function nameIn(manifest: string): string | undefined {
+  return /^\[package\]\n(?:(?!\[).*\n)*?name\s*=\s*"([^"]*)"/m.exec(manifest)?.[1];
+}
+
 /** Copies a crate if it is another one now. What someone changed in the project stays as it is. */
 async function copyCrate(
   easel: Parts,
@@ -182,8 +200,7 @@ async function copyCrate(
   const present = (await easel.files.list(to)).map(({ path }) => path.slice(to.length));
 
   const manifest = lines(await easel.packages.readText(name, `${from}/Cargo.toml`));
-  const [, called] = /^\[package\]\n(?:(?!\[).*\n)*?name\s*=\s*"([^"]*)"/m.exec(manifest) ?? [];
-  if (called !== crate) {
+  if (nameIn(manifest) !== crate) {
     throw new Error(`${from}/Cargo.toml of ${title} has to have the name "${crate}".`);
   }
 
@@ -227,9 +244,68 @@ function describeField(field: Readonly<Record<string, unknown>>): ServerField {
   };
 }
 
+/** Whether the game has a movement of its own. */
+async function ownMovement(easel: Parts): Promise<boolean> {
+  const manifest = await readText(easel, `${OWN_MOVEMENT}/Cargo.toml`);
+  if (manifest === null) return false;
+  if (nameIn(manifest) === OWN_MOVEMENT_CRATE) return true;
+  throw new Error(`${OWN_MOVEMENT}/Cargo.toml has to have the name "${OWN_MOVEMENT_CRATE}".`);
+}
+
+/** The packages that say how characters move. */
+function movementsOf({ packages }: PackageList): ServerPackage[] {
+  return packages.filter(({ name, crates }) => crates.includes(`${name}-movement`));
+}
+
+/** The files of the crate `easel-movements` that depend on the packages, by their paths. */
+export function listMovements(list: PackageList, hasOwn: boolean): Map<string, string> {
+  const packages = movementsOf(list);
+  const names = packages.map(({ name }) => name).sort();
+  const manifest = `# Written by the package Multiplayer of Easel. Changes are lost.
+[package]
+name = "easel-movements"
+description = "The predicted movement of this game and its packages."
+version = "1.0.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+easel-net-core = { path = "../easel-net-core", version = "1.0" }
+${names.map((name) => `${name}-movement = { path = "../${name}-movement" }\n`).join('')}${
+    hasOwn ? `${OWN_MOVEMENT_CRATE} = { path = "../../movement" }\n` : ''
+  }`;
+  const first = 'Movements::of_code(env!("EASEL_MOVEMENTS_CODE"))';
+  const added = [
+    ...packages.map(
+      ({ name }) => `    movements.package("${name}", ${toRust(name)}_movement::register);`,
+    ),
+    ...(hasOwn ? [`    ${toRust(OWN_MOVEMENT_CRATE)}::register(&mut movements);`] : []),
+  ];
+  const body =
+    added.length === 0
+      ? `    ${first}`
+      : [`    let mut movements = ${first};`, ...added, '    movements'].join('\n');
+  const code = `//! The predicted movement of this game and its packages. Written by the package Multiplayer of Easel, so
+//! changes are lost.
+
+use easel_net_core::Movements;
+
+/// Both the server and the page of a game use this, so they move characters alike.
+pub fn movements() -> Movements {
+${body}
+}
+`;
+  return new Map([
+    [`${MOVEMENTS}/Cargo.toml`, manifest],
+    [`${MOVEMENTS}/src/lib.rs`, code],
+  ]);
+}
+
 /** The files of the crate `easel-packages`, by their paths in the project. */
 export function listFiles({ packages, components }: PackageList): Map<string, string> {
-  const crates = packages.flatMap((item) => item.crates).sort();
+  const isServer = (crate: string): boolean => !crate.endsWith('-movement');
+  const crates = packages.flatMap((item) => item.crates.filter(isServer)).sort();
+  const added = packages.filter(({ name, crates }) => crates.includes(`${name}-server`));
   const manifest = `# Written by the package Multiplayer of Easel. Changes are lost.
 [package]
 name = "easel-packages"
@@ -243,11 +319,11 @@ easel-net-core = { path = "../easel-net-core", version = "1.0" }
 ${crates.map((crate) => `${crate} = { path = "../${crate}" }\n`).join('')}`;
   const list = 'Packages::new(include_str!("../packages.json"))';
   const body =
-    packages.length === 0
+    added.length === 0
       ? `    ${list}`
       : [
           `    let mut packages = ${list};`,
-          ...packages.map(
+          ...added.map(
             ({ name }) => `    packages.add("${name}", ${toRust(name)}_server::register);`,
           ),
           '    packages',

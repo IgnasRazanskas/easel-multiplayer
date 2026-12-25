@@ -1,5 +1,7 @@
 import { beforeEach, expect, it } from 'vitest';
-import { listFiles, ServerPackages } from '../editor/server-packages';
+import { listFiles, listMovements, ServerPackages } from '../editor/server-packages';
+import movementsManifest from '../server/crates/easel-movements/Cargo.toml?raw';
+import movementsCode from '../server/crates/easel-movements/src/lib.rs?raw';
 import ownManifest from '../server/crates/easel-packages/Cargo.toml?raw';
 import ownList from '../server/crates/easel-packages/packages.json?raw';
 import ownCode from '../server/crates/easel-packages/src/lib.rs?raw';
@@ -33,8 +35,10 @@ beforeEach(() => {
 });
 
 it('ships what it writes for a game without packages', () => {
-  const files = listFiles({ packages: [], components: [] });
-  const shipped = [ownManifest, ownCode, ownList].map((text) => text.replaceAll('\r\n', '\n'));
+  const nothing = { packages: [], components: [] };
+  const files = new Map([...listFiles(nothing), ...listMovements(nothing, false)]);
+  const own = [ownManifest, ownCode, ownList, movementsManifest, movementsCode];
+  const shipped = own.map((text) => text.replaceAll('\r\n', '\n'));
   expect([...files.values()]).toEqual(shipped);
 });
 
@@ -160,4 +164,32 @@ it('needs newer crates only for a package with code', async () => {
   fake.project.clear();
   expect(await packages.sync()).toEqual({ notes: [], args: [] });
   expect(fake.project.size).toBe(0);
+});
+
+it('lists how the game and its packages move characters', async () => {
+  const MOVEMENTS = 'server/crates/easel-movements';
+  fake.link('inventory', crate('inventory-server'));
+  fake.link('my_cars', { ...crate('my_cars-server'), ...crate('my_cars-movement') });
+  fake.link('lifts', crate('lifts-movement'));
+  // A server from before there was predicted movement does not have the crate.
+  await expect(packages.sync()).rejects.toThrow('The server is too old for Predicted Movement');
+
+  fake.project.set(`${MOVEMENTS}/Cargo.toml`, '');
+  fake.project.set('server/movement/Cargo.toml', manifest('game-movement'));
+  await packages.sync();
+  expect(fake.project.get(`${MOVEMENTS}/src/lib.rs`)).toContain(`
+    movements.package("my_cars", my_cars_movement::register);
+    movements.package("lifts", lifts_movement::register);
+    game_movement::register(&mut movements);
+`);
+  const written = fake.project.get(`${MOVEMENTS}/Cargo.toml`)!;
+  expect(written).toContain('\nlifts-movement = { path = "../lifts-movement" }\n');
+  expect(written).toContain('\ngame-movement = { path = "../../movement" }\n');
+  // They are not code that only the server runs.
+  const server = fake.project.get(`${LIST}/src/lib.rs`)! + fake.project.get(`${LIST}/Cargo.toml`)!;
+  expect(server).toContain('my_cars_server::register');
+  expect(server).not.toMatch(/movement|lifts_server/);
+
+  fake.project.set('server/movement/Cargo.toml', manifest('mine'));
+  await expect(packages.sync()).rejects.toThrow('has to have the name "game-movement"');
 });

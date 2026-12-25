@@ -9,27 +9,41 @@ fn main() {
     let own = PathBuf::from(env::var("CARGO_MANIFEST_DIR").expect("Cargo sets it"));
     let crates = own.parent().expect("it is in crates/");
     let mut places = vec![
-        own.join("src"),
-        crates.join("easel-net/src"),
         crates.join("easel-packages/packages.json"),
         // The versions of the physics engine and all that it needs.
         crates.join("../Cargo.lock"),
     ];
-    let manifest = fs::read_to_string(own.join("Cargo.toml")).unwrap_or_default();
-    for line in manifest.lines() {
-        if let Some((_, rest)) = line.split_once("path = \"") {
-            let path = rest.split('"').next().unwrap_or_default();
-            places.push(own.join(path).join("src"));
-            places.push(own.join(path).join("Cargo.toml"));
+    let mut waiting = vec![own.clone()];
+    let mut known = Vec::new();
+    while let Some(folder) = waiting.pop() {
+        // Two crates can name the same folder in different ways.
+        let real = fs::canonicalize(&folder).unwrap_or_else(|_| folder.clone());
+        if known.contains(&real) {
+            continue;
         }
+        known.push(real);
+        waiting.extend(crates_of(&folder));
+        places.push(folder.join("src"));
+        places.push(folder.join("Cargo.toml"));
     }
     let mut code: u64 = 0xcbf2_9ce4_8422_2325;
     for place in &places {
         println!("cargo:rerun-if-changed={}", place.display());
         add(place, &mut code);
     }
-    println!("cargo:rerun-if-changed=Cargo.toml");
     println!("cargo:rustc-env=EASEL_MOVEMENTS_CODE={code:016x}");
+}
+
+/// The folders of the crates that one depends on, if they are part of the server.
+fn crates_of(folder: &Path) -> Vec<PathBuf> {
+    let manifest = fs::read_to_string(folder.join("Cargo.toml")).unwrap_or_default();
+    let lines = manifest.lines();
+    let paths = lines.filter_map(|line| line.split_once("path = \"")?.1.split('"').next());
+    // Not the path of a file, such as that of a library.
+    let folders = paths
+        .map(|path| folder.join(path))
+        .filter(|path| path.is_dir());
+    folders.collect()
 }
 
 fn add(place: &Path, code: &mut u64) {

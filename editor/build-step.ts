@@ -6,6 +6,7 @@ import {
   type ServerBuild,
 } from './build-server';
 import type { Added, BuildStart, Easel } from './easel';
+import { buildMovement } from './movement';
 import { CRATES, SERVER } from './server-files';
 import type { ServerPackages } from './server-packages';
 
@@ -15,7 +16,7 @@ const SETTINGS = `${SERVER}/server.json`;
 /** Stands for a part of a text that is only known when the server runs. */
 const UNKNOWN = '\uffff';
 
-type Parts = Pick<Easel, 'build' | 'files' | 'programs'>;
+type Parts = Pick<Easel, 'assets' | 'build' | 'files' | 'programs'>;
 
 /**
  * Has **Build Game** put a folder together that the server runs in, next to the game: its programs, its
@@ -41,6 +42,8 @@ export function addBuildStep(
       const { signal, minify, progress, warn } = start;
       // The files of packages are in the game that is built, so it needs no folders of them.
       (await packages.sync()).notes.forEach(warn);
+      const onBuild = (): void => progress('Predicted Movement');
+      await buildMovement(easel, packages, { signal, onBuild });
       const onSystem = (system: string): void => progress(`For ${system}`);
       build = await buildServer(easel.programs, platform, { signal, minify, onSystem });
       build.missing.forEach(warn);

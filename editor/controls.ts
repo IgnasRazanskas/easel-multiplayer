@@ -1,5 +1,6 @@
 import type { Easel } from './easel';
 import { GameServer, type GameServerState } from './game-server';
+import { buildMovement } from './movement';
 import { hasServer } from './server-files';
 import type { ServerPackages } from './server-packages';
 
@@ -91,13 +92,29 @@ export function addServerControls(
 
   // Before the game connects, so that the server has the scenes and the code of now.
   easel.play.before(async ({ message, signal }) => {
-    if (!server.isStarted) return;
-    message('Waiting for the server to be built…\nThe console below shows what it prints.');
+    const { isStarted } = server;
+    if (isStarted) {
+      message('Waiting for the server to be built…\nThe console below shows what it prints.');
+    }
     // It goes on being built if the user does not want to wait.
     const skipped = new Promise<void>((resolve) => {
       signal.addEventListener('abort', () => resolve(), { once: true });
     });
-    await Promise.race([server.restart(), skipped]);
+    const onBuild = (): void => {
+      if (!isStarted) message('Building the Predicted Movement…\nThe first time takes a minute.');
+    };
+    const { signal: always } = new AbortController();
+    const movement = buildMovement(easel, packages, { signal: always, onBuild }).then(
+      (notes) => {
+        // The server prints them too.
+        if (!isStarted) for (const note of notes) output.write(`${note}\n`);
+      },
+      (error: unknown) => {
+        const reason = error instanceof Error ? error.message : String(error);
+        easel.notify(`${reason} Characters are not predicted.`);
+      },
+    );
+    await Promise.race([Promise.all([server.restart(), movement]), skipped]);
   });
 
   let isKnown = false;

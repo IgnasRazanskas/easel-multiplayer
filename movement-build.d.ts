@@ -8,12 +8,12 @@ export const PAGE_CRATE: string;
 export const ADD_TARGET: readonly string[];
 /** For `cargo`, in the folder of the server. */
 export const BUILD: readonly string[];
+/** What that makes, relative to the project. */
+export const BUILT: string;
 export const BUILD_ENV: Readonly<Record<string, string>>;
 export const OLD_SERVER: string;
 
 /** Whether a scene or prefab has an object with a Predicted Movement. */
 export function hasMovement(json: string): boolean;
-/** The file that Cargo made, from its messages: one JSON object in each line. */
-export function findMovement(output: string): string | undefined;
 /** What is missing, if that is why Cargo failed. */
 export function whatIsMissing(errors: string): string | null;

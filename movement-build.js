@@ -13,10 +13,8 @@ export const MOVEMENT_IGNORE = [
 ];
 export const PAGE_CRATE = 'server/crates/easel-net-page/Cargo.toml';
 export const ADD_TARGET = ['target', 'add', TRIPLE];
-export const BUILD = [
-  ...['build', '--release', '-p', 'easel-net-page', '--target', TRIPLE],
-  '--message-format=json-render-diagnostics',
-];
+export const BUILD = ['build', '--release', '-p', 'easel-net-page', '--target', TRIPLE];
+export const BUILT = `server/target/${TRIPLE}/release/easel_net_page.wasm`;
 export const BUILD_ENV = {
   CARGO_TERM_COLOR: 'never',
   CARGO_TERM_PROGRESS_WHEN: 'never',
@@ -45,16 +43,6 @@ export function hasMovement(json) {
         type === 'network-object' && typeof movement === 'string' && movement !== '',
     ),
   );
-}
-
-export function findMovement(output) {
-  for (const line of output.split('\n')) {
-    if (!line.startsWith('{') || !line.includes('easel_net_page')) continue;
-    const { reason, filenames = [] } = JSON.parse(line);
-    const file = filenames.find((name) => name.endsWith('easel_net_page.wasm'));
-    if (reason === 'compiler-artifact' && file) return file;
-  }
-  return undefined;
 }
 
 export function whatIsMissing(errors) {
