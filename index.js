@@ -1,0 +1,756 @@
+import { EventHandler, Quat, Vec3 } from 'playcanvas';
+import {
+  decodePacket,
+  encodeMessage,
+  encodeTransforms,
+  PROTOCOL_VERSION,
+  QUICK,
+} from './network-protocol.js';
+import { networkSettings } from './network-settings.js';
+
+/** What the server listens on unless it is told otherwise. */
+const SERVER_PORT = 7777;
+/** The server program running next to the game, which hosts games and joins them over relays. */
+const COMPANION = 'ws://127.0.0.1:7770';
+/** Objects at rest are sent this often too, in seconds, in case the last packet got lost. */
+const REFRESH = 1;
+/** How often an object that stopped is sent again, for the same reason. */
+const REPEATS = 3;
+const INPUT_INTERVAL = 1 / 30;
+const PING_INTERVAL = 1;
+/** Seconds that the server and the companion get to answer. */
+const TIMEOUT = 10;
+
+/** The network of an app, which `game/index.js` gives it before any script runs. */
+export const initNetwork = (app) => app.network;
+
+const same = (a, b) => a === b || JSON.stringify(a) === JSON.stringify(b);
+
+/** Whether a position, rotation or scale differs enough to send it. */
+const differs = (a, b) => a.some((value, i) => Math.abs(value - b[i]) > 0.0001);
+
+/**
+ * The network side of an entity with a Network Object component, at `entity.network`.
+ *
+ * Events: `spawn`, `despawn`, `owner` (new, old), `vars` (changed), `var:<name>` (value, old) and
+ * `rpc:<name>` (args, from).
+ */
+export class NetworkObject extends EventHandler {
+  /** The number that the server gave it. 0 while it only exists in this game. */
+  id = 0;
+  /** The player it belongs to. 0 for the server. */
+  owner = 0;
+  vars = {};
+  /** True from when the server spawned it until it is gone or the game disconnects. */
+  isSpawned = false;
+
+  constructor(network, entity, settings) {
+    super();
+    this.network = network;
+    this.entity = entity;
+    this.settings = settings;
+    this.authority = settings.authority;
+    /** What to show, the oldest first. */
+    this.snapshots = [];
+    this.shown = null;
+    /** Variables that were set here and not sent yet. */
+    this.changes = {};
+    this.input = null;
+    this.sent = null;
+    this.jumped = false;
+    this.wasHidden = false;
+  }
+
+  /** Whether it belongs to this player. Also true offline, so the same scripts work there. */
+  get isOwner() {
+    return !this.isSpawned || (this.owner !== 0 && this.owner === this.network.playerId);
+  }
+
+  /** Whether this game decides where it is and what its variables are. */
+  get hasAuthority() {
+    return !this.isSpawned || (this.authority === 'owner' && this.isOwner);
+  }
+
+  /** Whether it follows what the server says. Its physics body does not simulate then. */
+  get isRemote() {
+    return !this.hasAuthority;
+  }
+
+  /** Sets one variable, or several with an object. Only with authority. */
+  set(name, value) {
+    const vars = typeof name === 'string' ? { [name]: value } : name;
+    if (!this.hasAuthority) {
+      console.warn(
+        `Only ${this.authority === 'owner' ? 'its owner' : 'the server'} can set variables of "${this.entity.name}".`,
+      );
+      return false;
+    }
+    if (this.isSpawned) Object.assign(this.changes, vars);
+    this.applyVars(vars);
+    return true;
+  }
+
+  /**
+   * Calls the behaviour on the server, or with `to`, the scripts of `all`, `others` or the `owner`.
+   * @returns {boolean} False if nobody can get it.
+   */
+  call(name, args = null, to = 'server') {
+    if (this.isSpawned) {
+      this.flushVars(); // so what was set before arrives before
+      return this.network.send({ t: 'rpc', id: this.id, name, args, to });
+    }
+    if (to === 'server' || to === 'others') return false;
+    this.receive(name, args, 0);
+    return true;
+  }
+
+  /**
+   * Tells the server what the player holds down, such as `{ x: 1, z: 0 }`. Only the newest counts, so
+   * use {@link call} for what happens once.
+   */
+  sendInput(data) {
+    if (!this.isSpawned || !this.isOwner) return;
+    const { input } = this;
+    if (input && same(input.data, data)) return;
+    this.input = { seq: (input?.seq ?? 0) + 1, data, until: this.network.now() + REFRESH };
+  }
+
+  /** Call after putting it somewhere else at once, so that others do not see it slide there. */
+  teleport() {
+    this.jumped = true;
+    this.entity.physics?.teleport();
+  }
+
+  // --- For the network -------------------------------------------------------------------------
+
+  spawned({ id, owner, authority, vars, position, rotation, scale }) {
+    const { entity } = this;
+    Object.assign(this, { id, owner, vars: { ...vars }, isSpawned: true });
+    this.authority = authority ?? this.settings.authority;
+    this.changes = {};
+    this.input = this.sent = this.shown = null;
+    this.snapshots = [];
+    entity.setPosition(...position);
+    entity.setRotation(...rotation);
+    entity.setLocalScale(...scale);
+    if (this.wasHidden) entity.enabled = true;
+    this.wasHidden = false;
+    this.updateBody();
+    entity.physics?.teleport();
+    this.fire('spawn');
+  }
+
+  /** The server or this game ended it. The entity can stay, if it is one of the scene. */
+  despawned() {
+    if (!this.isSpawned) return;
+    this.fire('despawn');
+    Object.assign(this, { isSpawned: false, id: 0, owner: 0, snapshots: [] });
+    this.updateBody();
+  }
+
+  hide() {
+    // Its own switch. `enabled` is also false while the scene around it still loads.
+    if (!this.entity._enabled) return;
+    this.wasHidden = true;
+    this.entity.enabled = false;
+  }
+
+  show() {
+    if (this.wasHidden) this.entity.enabled = true;
+    this.wasHidden = false;
+  }
+
+  setOwner(owner) {
+    const old = this.owner;
+    const wasRemote = this.isRemote;
+    this.owner = owner;
+    if (wasRemote !== this.isRemote) {
+      this.input = this.sent = this.shown = null;
+      this.changes = {};
+      // Go on from here, not from where it was when it was followed last.
+      this.snapshots = this.isRemote ? [{ ...this.pose(), time: this.network.renderTime }] : [];
+    }
+    this.updateBody();
+    this.fire('owner', owner, old);
+  }
+
+  updateBody() {
+    this.entity.physics?.setRemote(this.isRemote);
+  }
+
+  applyVars(vars) {
+    const changed = [];
+    for (const [name, value] of Object.entries(vars)) {
+      const old = this.vars[name];
+      if (same(old, value)) continue;
+      this.vars[name] = value;
+      changed.push([name, value, old]);
+    }
+    for (const [name, value, old] of changed) this.fire(`var:${name}`, value, old);
+    if (changed.length > 0)
+      this.fire(
+        'vars',
+        changed.map(([name]) => name),
+      );
+  }
+
+  receive(name, args, from) {
+    this.fire(`rpc:${name}`, args, from);
+    this.fire('rpc', name, args, from);
+  }
+
+  flushVars() {
+    if (Object.keys(this.changes).length === 0) return;
+    this.network.send({ t: 'vars', id: this.id, vars: this.changes });
+    this.changes = {};
+  }
+
+  flushInput(now) {
+    const { input } = this;
+    // For a while after it changed, because one packet can get lost.
+    if (!input || now > input.until) return;
+    this.network.send({ t: 'input', id: this.id, seq: input.seq, data: input.data }, QUICK);
+  }
+
+  pose() {
+    const { entity } = this;
+    const { x, y, z } = entity.getPosition();
+    const rotation = entity.getRotation();
+    const scale = entity.getLocalScale();
+    return {
+      position: [x, y, z],
+      rotation: [rotation.x, rotation.y, rotation.z, rotation.w],
+      scale: [scale.x, scale.y, scale.z],
+    };
+  }
+
+  /** Where it is, if others do not know that yet. Null if there is nothing to send. */
+  outgoing(now) {
+    if (!this.isSpawned || !this.hasAuthority) return null;
+    const { syncPosition, syncRotation, syncScale } = this.settings;
+    if (!syncPosition && !syncRotation && !syncScale) return null;
+    const pose = this.pose();
+    const { sent } = this;
+    const isMoved =
+      this.jumped ||
+      !sent ||
+      (syncPosition && differs(pose.position, sent.pose.position)) ||
+      (syncRotation && differs(pose.rotation, sent.pose.rotation)) ||
+      (syncScale && differs(pose.scale, sent.pose.scale));
+    if (!isMoved && sent.repeats <= 0 && now - sent.time < REFRESH) return null;
+    this.sent = { pose, time: now, repeats: isMoved ? REPEATS : sent.repeats - 1 };
+    const transform = { id: this.id };
+    if (syncPosition) transform.position = pose.position;
+    if (syncRotation) transform.rotation = pose.rotation;
+    if (syncScale) transform.scale = pose.scale;
+    if (this.jumped) transform.teleport = true;
+    this.jumped = false;
+    return transform;
+  }
+
+  /** The server says where it was at a time. */
+  addSnapshot(time, { position, rotation, scale, teleport }) {
+    const { snapshots, network } = this;
+    const last = snapshots.at(-1);
+    if (last && time <= last.time) return; // it was overtaken on the way
+    const before = last ?? this.pose();
+    // Objects at rest are rarely sent, so it was still there until just before it moved.
+    if (last && time - last.time > network.sendInterval * 3)
+      snapshots.push({ ...last, teleport: false, time: time - network.sendInterval });
+    snapshots.push({
+      time,
+      position: position ?? before.position,
+      rotation: rotation ?? before.rotation,
+      scale: scale ?? before.scale,
+      teleport: teleport === true,
+    });
+  }
+
+  /** Puts the entity where it was at a time, between what the server said before and after. */
+  follow(time) {
+    const { snapshots, entity } = this;
+    while (snapshots.length > 1 && snapshots[1].time <= time) snapshots.shift();
+    const [from, to] = snapshots;
+    if (!from) return;
+    const isBetween = to && time > from.time && !to.teleport;
+    if (!isBetween) {
+      if (this.shown === from) return; // at rest
+      this.shown = from;
+      entity.setPosition(...from.position);
+      entity.setRotation(...from.rotation);
+      entity.setLocalScale(...from.scale);
+      if (from.teleport) entity.physics?.teleport();
+      return;
+    }
+    this.shown = null;
+    const alpha = (time - from.time) / (to.time - from.time);
+    entity.setPosition(
+      position.lerp(first.set(...from.position), second.set(...to.position), alpha),
+    );
+    entity.setRotation(
+      rotation.slerp(firstTurn.set(...from.rotation), secondTurn.set(...to.rotation), alpha),
+    );
+    entity.setLocalScale(scale.lerp(first.set(...from.scale), second.set(...to.scale), alpha));
+  }
+}
+
+// Kept, so that following many objects makes no garbage.
+const first = new Vec3();
+const second = new Vec3();
+const position = new Vec3();
+const scale = new Vec3();
+const firstTurn = new Quat();
+const secondTurn = new Quat();
+const rotation = new Quat();
+
+/**
+ * The connection of a game to its server, at `app.network`.
+ *
+ * Events: `connected`, `disconnected` (reason), `playerjoin` (player), `playerleave` (player),
+ * `spawn` (entity), `despawn` (entity) and `rpc:<name>` (args, from).
+ */
+export class Network extends EventHandler {
+  /** @type {'offline' | 'connecting' | 'online'} */
+  state = 'offline';
+  playerId = 0;
+  /** Everyone in the game, by id: `{ id, name, data }`. */
+  players = new Map();
+  /** The scene that the server runs, a path below `public/`. */
+  scene = null;
+  /** Seconds that a message to the server and its answer take. */
+  latency = 0;
+  /** Seconds that other objects are shown late, to move smoothly. Null: twice the send interval. */
+  interpolation = null;
+  companion = COMPANION;
+  sendInterval = 1 / 20;
+
+  /** @param game What Easel gives the package, to load and add prefabs with. */
+  constructor(app, game) {
+    super();
+    this.app = app;
+    this.game = game;
+    /** What the server spawned, by id, also while its prefab still loads. */
+    this.records = new Map();
+    /** The objects of the scene that can be spawned, by their id in the scene file. */
+    this.sceneObjects = new Map();
+    this.prefabs = new Map();
+    this.loading = new Set();
+    this.waiting = [];
+    this.connection = null;
+    this.hosting = null;
+    this.offset = 0;
+    this.nextSend = this.nextInput = this.nextPing = 0;
+    app.on('update', this.update, this);
+    app.once('destroy', () => {
+      app.off('update', this.update, this);
+      this.disconnect();
+    });
+  }
+
+  /** This computer's clock, in seconds. */
+  now() {
+    return performance.now() / 1000;
+  }
+
+  /** The time of the server, in seconds since it started. */
+  get time() {
+    return this.now() + this.offset;
+  }
+
+  /** The time at which objects of others are shown. */
+  get renderTime() {
+    return this.time - this.latency / 2 - (this.interpolation ?? this.sendInterval * 2);
+  }
+
+  get isOnline() {
+    return this.state === 'online';
+  }
+
+  /** Whether the server runs on this computer, started by {@link host}. */
+  get isHost() {
+    return this.hosting !== null;
+  }
+
+  /**
+   * Joins a game. Resolves when everything in it is there.
+   * @param {string} [address] - `ws://` or `wss://` and a host, or the address that a relay such as
+   *   Steam gave the host, for example `steam://76561197960287930`. The same code works for all.
+   */
+  async connect(address = defaultAddress(), options) {
+    this.disconnect();
+    return this.open(address, options);
+  }
+
+  /**
+   * Starts a server in the background on this computer, and joins it. It ends with
+   * {@link disconnect} or the game. This needs the companion, see docs/multiplayer.md.
+   * @returns {Promise<{ address: string, invites: string[] }>} The addresses for others.
+   */
+  async host({ name, data, lan = false, relay = null, scene, maxPlayers } = {}) {
+    this.disconnect();
+    this.state = 'connecting';
+    const control = this.openSocket(this.companion);
+    control.binaryType = 'arraybuffer';
+    this.hosting = control;
+    try {
+      const { address, invites } = await askCompanion(control, {
+        t: 'host',
+        lan,
+        relay,
+        scene,
+        maxPlayers,
+      });
+      if (this.hosting !== control) throw new Error('Disconnected');
+      control.onclose = () => {
+        if (this.hosting === control) this.end('The server on this computer stopped.');
+      };
+      await this.open(address, { name, data });
+      return { address, invites };
+    } catch (error) {
+      if (this.hosting === control) this.disconnect();
+      throw error;
+    }
+  }
+
+  /** Leaves the game. What the server spawned goes away. */
+  disconnect() {
+    if (this.state !== 'offline' || this.hosting) this.end('Disconnected');
+  }
+
+  /**
+   * Calls the game on the server, for what is not about one object.
+   * @returns {boolean} False while offline.
+   */
+  call(name, args = null) {
+    return this.send({ t: 'rpc', id: 0, name, args, to: 'server' });
+  }
+
+  /** The entity that the server gave a number. */
+  find(id) {
+    return this.records.get(id)?.object?.entity ?? null;
+  }
+
+  // --- The connection --------------------------------------------------------------------------
+
+  /** Tests replace this. */
+  openSocket(url) {
+    return new WebSocket(url);
+  }
+
+  open(address, { name = 'Player', data = null } = {}) {
+    return new Promise((resolve, reject) => {
+      const socket = this.openSocket(this.resolve(address));
+      socket.binaryType = 'arraybuffer';
+      this.state = 'connecting';
+      const connection = { socket, resolve, reject };
+      this.connection = connection;
+      const isCurrent = () => this.connection === connection;
+      connection.timer = setTimeout(() => {
+        if (isCurrent()) this.end(`${address} did not answer.`);
+      }, TIMEOUT * 1000);
+      socket.onopen = () => {
+        if (isCurrent()) this.send({ t: 'hello', version: PROTOCOL_VERSION, name, data });
+      };
+      socket.onmessage = (event) => {
+        if (isCurrent()) this.receive(event.data);
+      };
+      socket.onclose = (event) => {
+        if (isCurrent()) this.end(event?.reason || `The connection to ${address} was closed.`);
+      };
+    });
+  }
+
+  resolve(address) {
+    if (!address.includes('://')) return `ws://${address}`;
+    if (/^wss?:/.test(address)) return address;
+    return `${this.companion}/join?address=${encodeURIComponent(address)}`;
+  }
+
+  end(reason) {
+    const { connection, hosting, state } = this;
+    Object.assign(this, { connection: null, hosting: null, state: 'offline' });
+    clearTimeout(connection?.timer);
+    connection?.socket.close();
+    hosting?.close();
+    const records = [...this.records.values()];
+    this.records.clear();
+    this.waiting = [];
+    for (const record of records) this.remove(record);
+    for (const object of this.sceneObjects.values()) object.show();
+    this.players.clear();
+    this.playerId = 0;
+    this.latency = 0;
+    this.scene = null;
+    connection?.reject(new Error(reason));
+    if (state === 'online') this.fire('disconnected', reason);
+  }
+
+  send(message, kind) {
+    return this.sendPacket(encodeMessage(message, kind));
+  }
+
+  sendPacket(packet) {
+    const socket = this.connection?.socket;
+    if (socket?.readyState !== 1) return false;
+    socket.send(packet);
+    return true;
+  }
+
+  receive(data) {
+    let packet;
+    try {
+      packet = decodePacket(data);
+    } catch (error) {
+      console.error('Could not read a packet of the server:', error);
+      return;
+    }
+    const { message, time, transforms } = packet;
+    if (message) {
+      if (Object.hasOwn(HANDLERS, message.t)) HANDLERS[message.t](this, message);
+      return;
+    }
+    for (const transform of transforms) {
+      const record = this.records.get(transform.id);
+      record?.run((object) => {
+        if (object.isRemote) object.addSnapshot(time, transform);
+      });
+    }
+  }
+
+  // --- Objects ---------------------------------------------------------------------------------
+
+  addObject(entity, settings) {
+    const object = new NetworkObject(this, entity, settings);
+    entity.network = object;
+    entity.once('destroy', () => {
+      const record = this.records.get(object.id);
+      if (record?.object === object) this.records.delete(object.id);
+      if (this.sceneObjects.get(object.sceneId) === object)
+        this.sceneObjects.delete(object.sceneId);
+      object.isSpawned = false;
+    });
+    return object;
+  }
+
+  /** For the objects of a new scene, which the server knows by their ids. */
+  addSceneEntities(objects, entities) {
+    for (const { id } of objects) {
+      const object = entities.get(id)?.network;
+      if (!object) continue;
+      object.sceneId = id;
+      this.sceneObjects.set(id, object);
+      const record = [...this.records.values()].find(({ data }) => data.scene === id);
+      if (record) {
+        this.bind(record, object);
+        this.waiting.push(record); // its scripts have not started yet
+      } else if (this.isOnline) object.hide();
+    }
+  }
+
+  spawn(data) {
+    const record = new SpawnRecord(data);
+    this.records.set(data.id, record);
+    if (data.scene) {
+      const object = this.sceneObjects.get(data.scene);
+      if (!object) return; // until the game loads that scene
+      this.bind(record, object);
+      record.replay();
+      return;
+    }
+    const task = this.addSpawned(record)
+      .catch((error) => console.error(`Could not spawn ${data.prefab}:`, error))
+      .finally(() => this.loading.delete(task));
+    this.loading.add(task);
+  }
+
+  async addSpawned(record) {
+    const { data } = record;
+    const loading = this.prefabs.get(data.prefab) ?? this.game.loadPrefab(data.prefab);
+    this.prefabs.set(data.prefab, loading);
+    let prefab;
+    try {
+      prefab = await loading;
+    } catch (error) {
+      this.prefabs.delete(data.prefab); // so the next one tries again
+      throw error;
+    }
+    if (record.isRemoved) return;
+    const entity = await this.game.addPrefab(prefab, {
+      position: new Vec3(...data.position),
+      // Scripts can ask who owns the entity in `initialize`.
+      prepare: (root) => {
+        if (record.isRemoved) return;
+        this.bind(record, root.network ?? this.addObject(root, networkSettings()));
+      },
+    });
+    if (record.isRemoved) entity.destroy();
+    else record.replay();
+  }
+
+  bind(record, object) {
+    record.object = object;
+    object.spawned(record.data);
+    this.fire('spawn', object.entity);
+  }
+
+  remove(record) {
+    record.isRemoved = true;
+    const { object, data } = record;
+    if (!object) return; // its prefab still loads
+    this.fire('despawn', object.entity);
+    object.despawned();
+    if (data.scene) object.hide();
+    else object.entity.destroy();
+  }
+
+  async ready() {
+    const { connection } = this;
+    // What is spawned from now on can come later.
+    while (this.loading.size > 0) await Promise.all([...this.loading]);
+    if (this.connection !== connection || !connection) return;
+    clearTimeout(connection.timer);
+    this.state = 'online';
+    for (const object of this.sceneObjects.values()) {
+      if (!object.isSpawned) object.hide(); // the server destroyed it before this player came
+    }
+    this.fire('connected');
+    connection.resolve(this);
+  }
+
+  update() {
+    if (this.state === 'offline') return;
+    const now = this.now();
+    for (const record of this.waiting.splice(0)) record.replay();
+    const time = this.renderTime;
+    const objects = [...this.records.values()].flatMap(({ object }) => object ?? []);
+    for (const object of objects) if (object.isRemote) object.follow(time);
+    if (now >= this.nextInput) {
+      this.nextInput = now + INPUT_INTERVAL;
+      for (const object of objects) object.flushInput(now);
+    }
+    if (now >= this.nextSend) {
+      this.nextSend = now + this.sendInterval;
+      for (const object of objects) object.flushVars();
+      const transforms = objects.flatMap((object) => object.outgoing(now) ?? []);
+      for (const packet of encodeTransforms(now, transforms)) this.sendPacket(packet);
+    }
+    if (now >= this.nextPing) {
+      this.nextPing = now + PING_INTERVAL;
+      this.send({ t: 'ping', time: now }, QUICK);
+    }
+  }
+
+  setTime(offset) {
+    const difference = offset - this.offset;
+    // Small corrections are spread out, because time that jumps makes objects jerk.
+    this.offset += Math.abs(difference) > 0.25 ? difference : difference * 0.1;
+  }
+}
+
+/** Something the server spawned. What is said about it waits until its entity is there. */
+class SpawnRecord {
+  object = null;
+  isRemoved = false;
+  queue = [];
+
+  constructor(data) {
+    this.data = data;
+  }
+
+  run(action) {
+    if (this.queue) this.queue.push(action);
+    else action(this.object);
+  }
+
+  replay() {
+    const { queue } = this;
+    this.queue = null;
+    for (const action of queue ?? []) if (!this.isRemoved) action(this.object);
+  }
+}
+
+/** What to do with each message of the server. Newer servers can send others, which are ignored. */
+const HANDLERS = {
+  welcome(network, { player, sendRate, scene, time, players }) {
+    network.playerId = player;
+    network.scene = scene;
+    network.sendInterval = 1 / sendRate;
+    network.offset = time - network.now();
+    network.players = new Map(players.map((other) => [other.id, other]));
+  },
+  reject: (network, { reason }) => network.end(reason),
+  ready: (network) => void network.ready(),
+  join(network, { player }) {
+    network.players.set(player.id, player);
+    network.fire('playerjoin', player);
+  },
+  leave(network, { player }) {
+    const left = network.players.get(player);
+    network.players.delete(player);
+    if (left) network.fire('playerleave', left);
+  },
+  spawn: (network, { object }) => network.spawn(object),
+  despawn(network, { id }) {
+    const record = network.records.get(id);
+    network.records.delete(id);
+    if (record) network.remove(record);
+  },
+  owner(network, { id, owner }) {
+    const record = network.records.get(id);
+    if (record) record.run((object) => object.setOwner(owner));
+  },
+  /** Moves what this game has authority over, for example to respawn its player. */
+  teleport: (network, { id, position, rotation }) =>
+    network.records.get(id)?.run((object) => {
+      if (!object.hasAuthority) return;
+      object.entity.setPosition(...position);
+      object.entity.setRotation(...rotation);
+      object.teleport();
+    }),
+  vars: (network, { id, vars }) =>
+    network.records.get(id)?.run((object) => {
+      // What was set here since is newer, and on its way to the server.
+      const changes = Object.entries(vars).filter(([name]) => !(name in object.changes));
+      object.applyVars(Object.fromEntries(changes));
+    }),
+  rpc(network, { id, name, args, from }) {
+    if (id === 0) network.fire(`rpc:${name}`, args, from);
+    else network.records.get(id)?.run((object) => object.receive(name, args, from));
+  },
+  pong(network, { time, server }) {
+    const latency = network.now() - time;
+    network.latency = network.latency ? network.latency * 0.8 + latency * 0.2 : latency;
+    network.setTime(server + latency / 2 - network.now());
+  },
+};
+
+function defaultAddress() {
+  const host = globalThis.location?.hostname || 'localhost';
+  return import.meta.env.VITE_EASEL_SERVER || `ws://${host}:${SERVER_PORT}`;
+}
+
+/** Sends the companion a request, and resolves to its answer. */
+function askCompanion(socket, request) {
+  return new Promise((resolve, reject) => {
+    const missing = 'The companion does not run on this computer, which hosts games.';
+    const timer = setTimeout(
+      () => reject(new Error('The companion did not answer.')),
+      TIMEOUT * 1000,
+    );
+    const finish = (settle, value) => {
+      clearTimeout(timer);
+      settle(value);
+    };
+    socket.onopen = () => socket.send(encodeMessage(request));
+    socket.onclose = (event) => finish(reject, new Error(event?.reason || missing));
+    socket.onmessage = (event) => {
+      try {
+        const { message } = decodePacket(event.data);
+        if (message?.t === 'hosted') finish(resolve, message);
+        else finish(reject, new Error(message?.reason ?? 'The companion gave no address.'));
+      } catch (error) {
+        finish(reject, error);
+      }
+    };
+  });
+}

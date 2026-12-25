@@ -1,0 +1,32 @@
+import { Network } from '../index.js';
+import { networkSettings } from '../network-settings.js';
+
+/** Connects the network with the game: `app.network`, `entity.network` and the bodies of objects. */
+export function setup(app, game) {
+  const network = new Network(app, game);
+  game.addToApp('network', network);
+
+  game.addComponent('network-object', {
+    // The one it had before, if it was removed in Easel during Play.
+    add: (entity, data) => entity.network ?? network.addObject(entity, networkSettings(data)),
+    // The server knows the settings of the scene file, so changes count from the next Play on.
+    update: () => undefined,
+    // Scripts can still ask who owned an object that is gone.
+    remove: (object) => {
+      object.entity.network = object;
+    },
+  });
+
+  const scenes = new WeakSet();
+  game.onEntities(({ kind, root, objects, entities }) => {
+    // Objects that are added in Easel during Play come with the same root. No server knows them.
+    if (kind !== 'scene' || scenes.has(root)) return;
+    scenes.add(root);
+    network.addSceneEntities(objects, entities);
+  });
+
+  // Also when Easel makes the body of a running game again.
+  app.on('physics:body', (entity, body) => {
+    if (entity.network?.isRemote) body.setRemote(true);
+  });
+}

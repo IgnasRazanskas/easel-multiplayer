@@ -1,0 +1,403 @@
+// @vitest-environment jsdom
+import { Application, NullGraphicsDevice, Quat, Script, type Entity } from 'playcanvas';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import type { Network, NetworkObject } from '../index.js';
+import {
+  decodePacket,
+  encodeMessage,
+  encodeTransforms,
+  type NetworkTransform,
+} from '../network-protocol.js';
+import vectors from '../server/crates/easel-net/tests/protocol-vectors.json';
+import { bodyOf, FakeGame, type SceneObject } from './fake-game';
+
+type Message = Record<string, unknown>;
+
+/** Plays the server at the other end of a socket. */
+class FakeSocket {
+  readyState = 0;
+  sent: Message[] = [];
+  transforms: NetworkTransform[] = [];
+  onopen?: () => void;
+  onmessage?: (event: { data: Uint8Array }) => void;
+  onclose?: (event: { reason: string }) => void;
+  constructor(readonly url: string) {}
+
+  open(): void {
+    this.readyState = 1;
+    this.onopen?.();
+  }
+  send(packet: Uint8Array): void {
+    const { message, transforms } = decodePacket(packet);
+    if (message) this.sent.push(message);
+    else this.transforms.push(...transforms);
+  }
+  say(...messages: Message[]): void {
+    for (const message of messages) this.onmessage?.({ data: encodeMessage(message) });
+  }
+  move(time: number, ...transforms: NetworkTransform[]): void {
+    for (const data of encodeTransforms(time, transforms)) this.onmessage?.({ data });
+  }
+  close(reason = ''): void {
+    if (this.readyState === 3) return;
+    this.readyState = 3;
+    this.onclose?.({ reason });
+  }
+  last(type: string): Message | undefined {
+    return this.sent.findLast(({ t }) => t === type);
+  }
+}
+
+let app: Application;
+let game: FakeGame;
+let network: Network;
+let sockets: FakeSocket[];
+let clock: number;
+
+const object = (id: string, ...components: SceneObject['components']): SceneObject => ({
+  id,
+  components,
+});
+const crate = object(
+  'Crate',
+  { type: 'transform', position: [0, 5, 0] },
+  { type: 'rigidbody' },
+  { type: 'network-object' },
+);
+const player = object(
+  'Player',
+  { type: 'rigidbody', gravityScale: 0 },
+  { type: 'network-object', authority: 'owner' },
+  { type: 'script:probe' },
+);
+
+const spawned = (id: number, more: Message): Message => ({
+  t: 'spawn',
+  object: {
+    id,
+    owner: 0,
+    authority: 'server',
+    position: [0, 0, 0],
+    rotation: [0, 0, 0, 1],
+    scale: [1, 1, 1],
+    vars: {},
+    ...more,
+  },
+});
+const playerOf = (id: number, owner: number): Message =>
+  spawned(id, { prefab: 'prefabs/Player.prefab.json', owner, authority: 'owner' });
+const welcome = { ...vectors.server[0]!, time: 100 };
+
+const tick = (seconds = 0.05): void => {
+  for (let left = seconds; left > 0.0001; left -= 1 / 60) {
+    clock += 1 / 60;
+    app.fire('update', 1 / 60);
+  }
+};
+const networkOf = (name: string): NetworkObject => (app.root.findByName(name) as Entity).network!;
+
+beforeEach(() => {
+  const canvas = document.createElement('canvas');
+  app = new Application(canvas, { graphicsDevice: new NullGraphicsDevice(canvas) });
+  clock = 1000;
+  sockets = [];
+  game = new FakeGame(app);
+  network = app.network;
+  network.now = () => clock;
+  network.openSocket = (url) => {
+    const socket = new FakeSocket(url);
+    sockets.push(socket);
+    return socket as unknown as WebSocket;
+  };
+  const prefab = { format: 'easel-prefab', version: 1, objects: [player] };
+  vi.stubGlobal('fetch', (url: string) =>
+    Promise.resolve(
+      String(url).endsWith('Player.prefab.json')
+        ? new Response(JSON.stringify(prefab))
+        : new Response('', { status: 404 }),
+    ),
+  );
+  // Says what a script knows about the network when it starts.
+  app.scripts.add(
+    class Probe extends Script {
+      static override scriptName = 'probe';
+      started = '';
+      initialize() {
+        const { id, isOwner, vars } = this.entity.network!;
+        this.started = JSON.stringify({ id, isOwner, vars });
+      }
+    },
+  );
+});
+afterEach(() => {
+  app.destroy();
+  vi.unstubAllGlobals();
+});
+
+async function join(...messages: Message[]): Promise<FakeSocket> {
+  const joined = network.connect('ws://test');
+  const socket = sockets.at(-1)!;
+  socket.open();
+  socket.say(welcome, ...messages, { t: 'ready' });
+  await joined;
+  return socket;
+}
+
+it('reads and writes the same packets as the Rust crates', () => {
+  const { time, transforms, hex } = vectors.transforms;
+  const [packet, ...others] = encodeTransforms(time, transforms);
+  expect(others).toEqual([]);
+  const bytes = hex.match(/../g)!.map((byte) => parseInt(byte, 16));
+  expect([...packet!]).toEqual(bytes);
+  expect(decodePacket(Uint8Array.from(bytes))).toEqual({ time, transforms });
+  // The server reads the rotations of scenes like the engine does.
+  for (const { degrees, quaternion } of vectors.euler) {
+    const [x, y, z] = degrees as [number, number, number];
+    const turned = new Quat().setFromEulerAngles(x, y, z);
+    [turned.x, turned.y, turned.z, turned.w].forEach((value, i) =>
+      expect(value).toBeCloseTo(quaternion[i]!, 5),
+    );
+  }
+  const many = Array.from({ length: 100 }, (_, id) => ({ id, position: [id, 0, 0] }));
+  const packets = encodeTransforms(1, many);
+  expect(packets.length).toBeGreaterThan(1);
+  expect(Math.max(...packets.map((p) => p.length))).toBeLessThanOrEqual(1150);
+  expect(packets.flatMap((p) => decodePacket(p).transforms)).toEqual(many);
+});
+
+it('joins, and tells scripts who owns a spawned prefab before they start', async () => {
+  const onConnected = vi.fn();
+  network.on('connected', onConnected);
+  const own = playerOf(7, 1);
+  (own.object as Message).vars = { health: 100 };
+  const socket = await join(own, playerOf(8, 2), {
+    t: 'join',
+    player: { id: 2, name: 'Bob', data: null },
+  });
+  expect(socket.sent[0]).toEqual({ t: 'hello', version: 1, name: 'Player', data: null });
+  expect(onConnected).toHaveBeenCalledOnce();
+  expect(network.playerId).toBe(1);
+  expect([...network.players.keys()]).toEqual([1, 2]);
+
+  const started = (id: number): unknown =>
+    JSON.parse(
+      (network.find(id)!.script as unknown as { probe: { started: string } }).probe.started,
+    );
+  app.start();
+  tick();
+  expect(started(7)).toEqual({ id: 7, isOwner: true, vars: { health: 100 } });
+  expect(started(8)).toEqual({ id: 8, isOwner: false, vars: {} });
+  // Only this player's own body is simulated here.
+  expect(bodyOf(network.find(7)!).remote).toBe(false);
+  expect(bodyOf(network.find(8)!).remote).toBe(true);
+});
+
+it('sends what it owns, with a few repeats once it stops', async () => {
+  const socket = await join(playerOf(7, 1), playerOf(8, 2));
+  tick(2);
+  expect(new Set(socket.transforms.map(({ id }) => id))).toEqual(new Set([7]));
+  socket.transforms.length = 0;
+  const own = network.find(7)!;
+  own.setPosition(3, 0, 0);
+  own.network!.teleport();
+  tick(0.5);
+  expect(socket.transforms[0]).toMatchObject({ position: [3, 0, 0], teleport: true });
+  expect(socket.transforms.length).toBeLessThan(6);
+  expect(socket.transforms.slice(1).some(({ teleport }) => teleport)).toBe(false);
+});
+
+it('lets the server teleport what it owns, and answers that it did', async () => {
+  const socket = await join(playerOf(7, 1), playerOf(8, 2));
+  tick(2);
+  socket.transforms.length = 0;
+  const teleport = { t: 'teleport', position: [0, 9, 0], rotation: [0, 0, 0, 1] };
+  socket.say({ ...teleport, id: 7 }, { ...teleport, id: 8 });
+  tick(0.1);
+  expect(network.find(7)!.getPosition().y).toBeCloseTo(9);
+  expect(network.find(8)!.getPosition().y).toBeCloseTo(0);
+  expect(socket.transforms[0]).toMatchObject({ id: 7, position: [0, 9, 0], teleport: true });
+});
+
+it('moves objects of others smoothly, late by the interpolation', async () => {
+  const socket = await join(playerOf(8, 2));
+  const { network: other } = network.find(8)!;
+  network.interpolation = 0.1;
+  const x = () => network.find(8)!.getPosition().x;
+  const start = network.time;
+  for (let i = 0; i <= 4; i++) socket.move(start + i * 0.05, { id: 8, position: [i, 0, 0] });
+  tick(0.2); // shows start + 0.1
+  expect(x()).toBeCloseTo(2, 0);
+  const before = x();
+  tick(1 / 60);
+  expect(x() - before).toBeCloseTo(1 / 3, 1);
+  tick(1);
+  expect(x()).toBeCloseTo(4);
+  // It rested, so it does not start to move before it did.
+  socket.move(network.time, { id: 8, position: [10, 0, 0] });
+  tick(1 / 60);
+  expect(x()).toBeCloseTo(4);
+  // A packet that was overtaken changes nothing.
+  socket.move(start, { id: 8, position: [-50, 0, 0] });
+  tick(0.5);
+  expect(x()).toBeCloseTo(10);
+  expect(other!.hasAuthority).toBe(false);
+});
+
+it('exchanges variables, calls and input', async () => {
+  const socket = await join(playerOf(7, 1), playerOf(8, 2));
+  const own = network.find(7)!.network!;
+  const other = network.find(8)!.network!;
+  const onHealth = vi.fn();
+  const onHit = vi.fn();
+  // The engine calls listeners with eight arguments, whatever was fired.
+  other.on('var:health', (value, old) => void onHealth(value, old));
+  other.on('rpc:hit', (args, from) => void onHit(args, from));
+
+  own.set('health', 90);
+  own.set({ health: 80, name: 'Ada' });
+  own.call('fire', { power: 2 });
+  const sent = socket.sent.filter(({ t }) => t === 'vars' || t === 'rpc');
+  expect(sent).toEqual([
+    { t: 'vars', id: 7, vars: { health: 80, name: 'Ada' } },
+    { t: 'rpc', id: 7, name: 'fire', args: { power: 2 }, to: 'server' },
+  ]);
+
+  const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+  expect(other.set('health', 0)).toBe(false);
+  expect(warn).toHaveBeenCalledOnce();
+  warn.mockRestore();
+  socket.say(
+    { t: 'vars', id: 8, vars: { health: 50 } },
+    { t: 'vars', id: 8, vars: { health: 50 } },
+    { t: 'rpc', id: 8, name: 'hit', args: [3], from: 2 },
+  );
+  expect(onHealth.mock.calls).toEqual([[50, undefined]]);
+  expect(onHit.mock.calls).toEqual([[[3], 2]]);
+
+  own.sendInput({ x: 1 });
+  tick(0.2);
+  own.sendInput({ x: 0 });
+  tick(3);
+  expect(socket.last('input')).toEqual({ t: 'input', id: 7, seq: 2, data: { x: 0 } });
+  const count = socket.sent.length;
+  tick(0.5);
+  expect(socket.sent.slice(count).some(({ t }) => t === 'input')).toBe(false);
+});
+
+it('keeps what is said about an object until its prefab has loaded', async () => {
+  const socket = await join();
+  socket.say(
+    playerOf(9, 2),
+    { t: 'vars', id: 9, vars: { health: 1 } },
+    { t: 'owner', id: 9, owner: 1 },
+    playerOf(10, 2),
+    { t: 'despawn', id: 10 },
+  );
+  expect(network.find(9)).toBeNull();
+  await vi.waitFor(() => expect(network.find(9)).not.toBeNull());
+  expect(network.find(9)!.network!.vars).toEqual({ health: 1 });
+  expect(network.find(9)!.network!.isOwner).toBe(true);
+  await vi.waitFor(() => expect(app.root.find('name', 'Player')).toHaveLength(1));
+});
+
+it('lets the server simulate objects of the scene, and gives them back afterwards', async () => {
+  const gone = object('Gone', { type: 'network-object' });
+  const scene = game.addScene([crate, gone]);
+  const entity = app.root.findByName('Crate') as Entity;
+  tick(0.5);
+  expect(entity.getPosition().y).toBeLessThan(4.5); // offline, it falls by itself
+  expect(networkOf('Crate').hasAuthority).toBe(true);
+
+  const socket = await join(spawned(3, { scene: 'Crate', position: [0, 2, 0] }));
+  expect(entity.getPosition().y).toBeCloseTo(2);
+  expect(app.root.findByName('Gone')!.enabled).toBe(false);
+  tick(0.5);
+  expect(entity.getPosition().y).toBeCloseTo(2);
+  expect(bodyOf(entity).remote).toBe(true);
+  // What is added in Easel during Play is not known to the server, and stays there.
+  game.addScene([object('New', { type: 'network-object' })], scene);
+  expect(app.root.findByName('New')!.enabled).toBe(true);
+  socket.move(network.time - 0.2, { id: 3, position: [0, 1, 0] });
+  tick(0.5);
+  expect(entity.getPosition().y).toBeCloseTo(1);
+
+  const onDisconnected = vi.fn();
+  network.on('disconnected', (reason) => void onDisconnected(reason));
+  socket.close('Kicked');
+  expect(onDisconnected).toHaveBeenCalledWith('Kicked');
+  expect(app.root.findByName('Gone')!.enabled).toBe(true);
+  expect(bodyOf(entity).remote).toBe(false);
+  tick(0.5);
+  expect(entity.getPosition().y).toBeLessThan(0.5);
+});
+
+it('spawns objects of a scene that loads after joining', async () => {
+  await join(spawned(3, { scene: 'Crate', position: [0, 2, 0] }));
+  const gone = object('Gone', { type: 'network-object' });
+  game.addScene([crate, gone]);
+  expect(networkOf('Crate').id).toBe(3);
+  expect(app.root.findByName('Gone')!.enabled).toBe(false);
+});
+
+it('stays as it is when its component changes in Easel during Play', async () => {
+  game.addScene([crate]);
+  await join(spawned(3, { scene: 'Crate' }));
+  const entity = app.root.findByName('Crate') as Entity;
+  const { network: component } = entity;
+  game.hooks.update(component, { type: 'network-object', authority: 'owner' });
+  game.removeComponent(entity);
+  expect(entity.network).toBe(component);
+  expect(game.hooks.add(entity, {})).toBe(component);
+  expect(component!.authority).toBe('server');
+  entity.destroy();
+  expect(entity.network).toBe(component); // scripts can still ask who owned it
+  expect(component!.isSpawned).toBe(false);
+});
+
+it('takes everything away when it leaves, and can join again', async () => {
+  await join(playerOf(7, 1));
+  const old = sockets[0]!;
+  network.disconnect();
+  expect(old.readyState).toBe(3);
+  expect(app.root.findByName('Player')).toBeNull();
+  expect(network.isOnline).toBe(false);
+  await join(playerOf(7, 1));
+  expect(app.root.find('name', 'Player')).toHaveLength(1);
+});
+
+it('says why it could not join', async () => {
+  const joined = network.connect('localhost:7777');
+  expect(sockets[0]!.url).toBe('ws://localhost:7777');
+  sockets[0]!.open();
+  sockets[0]!.say({ t: 'reject', reason: 'The game is full.' });
+  await expect(joined).rejects.toThrow('The game is full.');
+  expect(network.state).toBe('offline');
+});
+
+it('hosts through the companion, which it keeps until it leaves', async () => {
+  const hosted = network.host({ name: 'Ada', lan: true });
+  const [control] = sockets;
+  expect(control!.url).toBe('ws://127.0.0.1:7770');
+  control!.open();
+  expect(control!.sent[0]).toMatchObject({ t: 'host', lan: true, relay: null });
+  const invites = ['ws://192.168.1.5:7777'];
+  control!.say({ t: 'hosted', address: 'ws://127.0.0.1:7777', invites });
+  await vi.waitFor(() => expect(sockets).toHaveLength(2));
+  sockets[1]!.open();
+  sockets[1]!.say(welcome, { t: 'ready' });
+  expect(await hosted).toEqual({ address: 'ws://127.0.0.1:7777', invites });
+  expect(network.isHost).toBe(true);
+  expect(control!.readyState).toBe(1);
+  network.disconnect();
+  expect(control!.readyState).toBe(3);
+
+  const failed = network.host();
+  sockets.at(-1)!.close();
+  await expect(failed).rejects.toThrow('companion does not run');
+  expect(network.isHost).toBe(false);
+});
+
+it('joins over a relay without other code, through the companion', () => {
+  network.connect('steam://76561197960287930').catch(() => undefined);
+  expect(sockets[0]!.url).toBe('ws://127.0.0.1:7770/join?address=steam%3A%2F%2F76561197960287930');
+});

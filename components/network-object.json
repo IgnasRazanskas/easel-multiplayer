@@ -1,0 +1,21 @@
+{
+  "type": "network-object",
+  "title": "Network Object",
+  "menu": "Network",
+  "property": "network",
+  "fields": [
+    {
+      "name": "authority",
+      "type": "string",
+      "default": "server",
+      "options": [
+        { "value": "server", "label": "Server" },
+        { "value": "owner", "label": "Owner" }
+      ]
+    },
+    { "name": "behaviour", "type": "string", "placeholder": "None" },
+    { "name": "syncPosition", "type": "boolean", "default": true },
+    { "name": "syncRotation", "type": "boolean", "default": true },
+    { "name": "syncScale", "type": "boolean", "default": false }
+  ]
+}
