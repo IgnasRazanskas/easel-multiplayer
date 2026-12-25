@@ -1,0 +1,163 @@
+import { vi } from 'vitest';
+import type {
+  AiTool,
+  BuildStep,
+  Command,
+  CommandOptions,
+  Easel,
+  OutputConsole,
+  PlayStart,
+  Program,
+  RunOptions,
+  RunResult,
+  StartOptions,
+} from '../editor/easel';
+
+/** A program in the background that prints and ends when a test says so. */
+export class FakeProgram implements Program {
+  isRunning = true;
+  exitCode: number | null = null;
+  problem: string | null = null;
+  readonly output: { text: string; isError: boolean }[] = [];
+  private readonly printed: ((text: string, isError: boolean) => void)[] = [];
+  private readonly ended: (() => void)[] = [];
+
+  constructor(readonly id = 'server') {}
+
+  print(text: string): void {
+    this.output.push({ text, isError: false });
+    for (const listener of this.printed) listener(text, false);
+  }
+  end(exitCode: number | null): void {
+    if (!this.isRunning) return;
+    this.isRunning = false;
+    this.exitCode = exitCode;
+    this.problem = exitCode ? `It ended with the code ${exitCode}.` : null;
+    for (const listener of this.ended) listener();
+  }
+  onOutput(listener: (text: string, isError: boolean) => void) {
+    this.printed.push(listener);
+    return { remove: () => undefined };
+  }
+  onEnd(listener: () => void) {
+    this.ended.push(listener);
+    return { remove: () => undefined };
+  }
+  write = () => Promise.resolve();
+  stop = vi.fn(() => {
+    this.end(null);
+    return Promise.resolve();
+  });
+}
+
+type FakeConsole = OutputConsole & { text: string };
+
+/** The parts of Easel that the package uses, with a project in memory. */
+export class FakeEasel {
+  /** Paths in the project, and what is in the files. */
+  readonly project = new Map<string, string>();
+  /** Those of the package itself. */
+  readonly own = new Map<string, string>();
+  /** What `programs.find` knows. */
+  readonly found = new Map([['cargo', '/bin/cargo']]);
+  /** What the package started, the latest last. */
+  readonly started: FakeProgram[] = [];
+  readonly commands = new Map<string, Command & CommandOptions>();
+  readonly steps: BuildStep[] = [];
+  readonly tools: AiTool[] = [];
+  readonly notices: string[] = [];
+  readonly alerts: [message: string, detail?: string][] = [];
+  readonly stored = new Map<string, unknown>();
+  readonly confirm = vi.fn(() => Promise.resolve(true));
+  readonly run = vi.fn<(options: RunOptions) => Promise<RunResult>>();
+  readonly start = vi.fn<(options: StartOptions) => Promise<Program>>(({ id }) => {
+    const program = new FakeProgram(id);
+    this.started.push(program);
+    return Promise.resolve(program);
+  });
+  console!: FakeConsole;
+  /** What Play does before a game starts. */
+  beforePlay!: (start: PlayStart) => void | Promise<void>;
+  /** Tells the package that files may have changed. */
+  changed!: () => void;
+
+  private list(folder: string, deep: boolean) {
+    return [...this.project]
+      .filter(([path]) => path.startsWith(`${folder}/`))
+      .filter(([path]) => deep || !path.slice(folder.length + 1).includes('/'))
+      .map(([path, text]) => ({ path, size: text.length }));
+  }
+
+  private readText(path: string): Promise<string> {
+    const text = this.project.get(path);
+    if (text === undefined) return Promise.reject(new Error(`There is no file ${path}.`));
+    return Promise.resolve(text);
+  }
+
+  readonly easel = {
+    package: { name: 'easel-net', title: 'Multiplayer', url: (path: string) => `own:${path}` },
+    files: {
+      list: (folder: string, { deep = true } = {}) => Promise.resolve(this.list(folder, deep)),
+      read: (path: string) => this.readText(path),
+      readText: (path: string) => this.readText(path),
+      write: (path: string, text: string) => Promise.resolve(void this.project.set(path, text)),
+      install: ({ from, to }: { from: string; to: string }) => {
+        for (const [path, text] of this.own) {
+          if (path.startsWith(`${from}/`)) this.project.set(to + path.slice(from.length), text);
+        }
+        return Promise.resolve({ added: [], updated: [], kept: [] });
+      },
+      onChange: (listener: () => void) => {
+        this.changed = listener;
+        return { remove: () => undefined };
+      },
+    },
+    programs: {
+      find: (name: string) => Promise.resolve(this.found.get(name) ?? null),
+      get: () => Promise.resolve(this.started.at(-1) ?? null),
+      run: this.run,
+      start: this.start,
+    },
+    storage: {
+      get: (key: string, fallback: unknown) => this.stored.get(key) ?? fallback,
+      set: (key: string, value: unknown) => void this.stored.set(key, value),
+    },
+    commands: {
+      add: (options: CommandOptions) => {
+        const command = { isActive: false, isBusy: false, isHidden: false, ...options };
+        this.commands.set(options.id, command as Command & CommandOptions);
+        return command;
+      },
+    },
+    consoles: {
+      add: (options: { empty: string }) => {
+        const added = { text: '', problem: null, status: null, inPlay: false, ...options };
+        this.console = Object.assign(added, {
+          write: (text: string) => void (this.console.text += text),
+          print: (line: string) => void (this.console.text += `${line}\n`),
+          clear: () => void (this.console.text = ''),
+          show: vi.fn(),
+        }) as unknown as FakeConsole;
+        return this.console;
+      },
+    },
+    play: {
+      before: (prepare: (start: PlayStart) => void | Promise<void>) => {
+        this.beforePlay = prepare;
+      },
+    },
+    build: {
+      addStep: (step: BuildStep) => {
+        this.steps.push(step);
+        return { remove: () => void this.steps.splice(this.steps.indexOf(step), 1) };
+      },
+    },
+    ai: { addTool: (tool: AiTool) => void this.tools.push(tool) },
+    notify: (message: string) => void this.notices.push(message),
+    alert: (message: string, { detail }: { detail?: string } = {}) => {
+      this.alerts.push([message, detail]);
+      return Promise.resolve();
+    },
+    confirm: this.confirm,
+  } as unknown as Easel;
+}

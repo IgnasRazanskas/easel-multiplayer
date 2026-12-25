@@ -1,0 +1,52 @@
+/** Tells the user what to do without Rust. */
+export const NEEDS_RUST = 'It needs Rust. Install it from rustup.rs, then try again.';
+
+/** So that what Cargo prints is plain text. */
+export const PLAIN_OUTPUT = {
+  CARGO_TERM_COLOR: 'never',
+  CARGO_TERM_PROGRESS_WHEN: 'never',
+};
+
+/** The line that most likely says why the server ended by itself. */
+export function findProblem(output: string): string {
+  // Without them Rust says this, or gets another program of this name, such as the one of Git.
+  if (/linker `link\.exe` not found|link: extra operand/.test(output)) {
+    return 'Rust needs the C++ tools of Microsoft on Windows. Install "Desktop development with C++" of the Visual Studio Build Tools.';
+  }
+  const lines = output.split(/\r?\n/).map((line) => line.trimEnd());
+  // Cargo says this last before the server itself starts to print.
+  const started = lines.findIndex((line) => /^\s+Running `/.test(line));
+  const problem =
+    started < 0
+      ? lines.find((line) => /^error(\[\w+\])?:/.test(line))
+      : lines
+          .slice(started + 1)
+          .findLast((line) => line && !/^(note:|error: process didn't exit)/.test(line));
+  return problem ?? 'It ended by itself.';
+}
+
+/** What is wrong, and where in the code if Rust says so. */
+export function describeProblem(errors: string): string {
+  const problem = findProblem(errors);
+  const lines = errors.split(/\r?\n/).map((line) => line.trim());
+  const place = lines[lines.indexOf(problem) + 1];
+  return place?.startsWith('--> ') ? `${problem}\n${place}` : problem;
+}
+
+/** The programs that Cargo made, from its messages: one JSON object in each line. */
+export function findPrograms(output: string): string[] {
+  const programs: string[] = [];
+  for (const line of output.split('\n')) {
+    if (!line.startsWith('{')) continue;
+    let message: { reason?: unknown; target?: { kind?: unknown }; executable?: unknown };
+    try {
+      message = JSON.parse(line) as typeof message;
+    } catch {
+      continue; // printed by something else
+    }
+    const { reason, target, executable } = message;
+    if (reason !== 'compiler-artifact' || !Array.isArray(target?.kind)) continue;
+    if (target.kind.includes('bin') && typeof executable === 'string') programs.push(executable);
+  }
+  return programs;
+}
