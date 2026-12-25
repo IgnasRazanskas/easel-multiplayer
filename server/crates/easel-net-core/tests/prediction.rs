@@ -1,6 +1,6 @@
 //! A server and the game of one player, who predicts their character, without a network between them.
 
-use easel_net_core::math::distance;
+use easel_net_core::math::{distance, length};
 use easel_net_core::movement::Moving;
 use easel_net_core::packet::{decode, encode_answer, encode_transforms, Inputs, Packet};
 use easel_net_core::page::Page;
@@ -211,6 +211,37 @@ fn pushes_a_crate_and_stays_together() {
     test.run(60, 6, &Value::Null, |_| false);
     let own = test.page.predictor(test.own).unwrap();
     assert!(distance(own.place().0, test.place()) < 0.01);
+}
+
+#[test]
+fn a_crate_never_gets_faster_than_who_pushes_it() {
+    // Climbs around on it and walks against its edges, each time in another way.
+    for seed in 135..155u32 {
+        let mut test = Test::new([1.5, 1.2, 0.0]);
+        let box_ = test.server.world().find("Crate").unwrap();
+        let mut number = seed.wrapping_mul(2_654_435_769);
+        let mut random = || {
+            number ^= number << 13;
+            number ^= number >> 17;
+            number ^= number << 5;
+            number as f32 / u32::MAX as f32
+        };
+        let mut input = Value::Null;
+        for step in 0..1200 {
+            if step % 20 == 0 {
+                let (own, to) = (test.place(), test.server.world().position(box_));
+                let side = random() * 1.2 - 0.6;
+                let (x, z) = (to[0] - own[0], to[2] - own[2]);
+                input = json!({ "x": x - z * side, "z": z + x * side, "jump": random() < 0.5 });
+                if (x * x + z * z).sqrt() < 0.7 {
+                    input = json!({ "x": random() * 2.0 - 1.0, "z": random() * 2.0 - 1.0 });
+                }
+            }
+            test.run(1, 0, &input, |_| false);
+            let speed = length(test.server.world().velocity(box_));
+            assert!(speed < 5.0, "{speed} m/s in step {step} of {seed}"); // nobody walks faster
+        }
+    }
 }
 
 #[test]

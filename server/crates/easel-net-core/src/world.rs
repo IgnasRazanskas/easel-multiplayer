@@ -1009,7 +1009,11 @@ impl World {
                 position, rotation, ..
             } = object.pose;
             if let Some(body) = object.body {
-                if self.physics.is_follower(body) || self.physics.is_character(body) {
+                if matches!(object.drive, Some(Drive::Character(_))) {
+                    // It pushes with the force that its movement says. A body that moves pushes with any
+                    // force, and one that rides on a crate would make that go faster and faster.
+                    self.physics.teleport(body, position, rotation);
+                } else if self.physics.is_follower(body) || self.physics.is_character(body) {
                     self.physics.follow(body, position, rotation);
                 }
             }
