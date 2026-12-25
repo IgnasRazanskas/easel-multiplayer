@@ -89,10 +89,13 @@ the server runs, or be spawned by it. Objects without a Network Object that move
 | Lifts and doors with a [path](#lifts-and-doors)            | The same on both sides too                                                                                                                           |
 | Networked objects with a Dynamic Rigidbody, such as crates | It pushes them with **Push**. The game guesses from their last speed where they are, so there are small corrections now and then                     |
 | Objects that code of the server moves                      | Guessed as well. Something that turns back or stops suddenly gives visible corrections: use a path if players ride on it                             |
-| Other characters with a Predicted Movement                 | They are soft: they go through each other slowly, and are pushed apart. As walls, they would stop a player at a place where the other is not anymore |
-| Characters with authority Owner                            | Obstacles, where they are guessed to be                                                                                                              |
+| Other characters, predicted or not                         | They are soft: they go through each other slowly, and are pushed apart. As walls, they would stop a player at a place where the other is not anymore |
 
-Only the server moves crates, so the crate itself starts to move after the latency.
+Only the server moves crates, so the crate itself starts to move after the latency. A crate goes no faster than who pushes it, and
+who stands on one rides along, but not when `teleport` puts it elsewhere.
+
+A lift or platform moves with any force. A crate that it squeezes against something jumps away, over a wall as well. Leave
+no narrow gaps where crates can get between the two, and let the server put crates back that fell out of the map.
 
 ### Lifts and doors
 

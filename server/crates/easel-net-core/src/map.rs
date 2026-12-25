@@ -14,7 +14,7 @@ use crate::scene::{BodyType, Pose};
 use easel_net::math::{
     add, dot, inverse, length, normalize, rotate, scale, sub, turn, Quat, Vec3, NO_ROTATION,
 };
-use easel_net::{Authority, ObjectId, Result, Vars};
+use easel_net::{ObjectId, Result, Vars};
 use rapier3d::control::{CharacterLength, KinematicCharacterController};
 use rapier3d::parry::bounding_volume::{Aabb, BoundingVolume};
 use rapier3d::parry::partitioning::{Bvh, BvhBuildStrategy};
@@ -74,7 +74,12 @@ pub struct Known {
 
 impl Track {
     pub fn known(since: Tick, place: Place) -> Self {
-        Self::Known([Known { since, place, is_jump: false }].into())
+        let known = Known {
+            since,
+            place,
+            is_jump: false,
+        };
+        Self::Known([known].into())
     }
 
     /// Whether it was put somewhere else in the step that begins at a tick.
@@ -180,8 +185,6 @@ struct Object {
     track: Track,
     is_resting: bool,
     character: Option<Character>,
-    /// Whether it is a character that is predicted, which others like it can walk into.
-    is_soft: bool,
 }
 
 #[derive(Clone)]
@@ -302,7 +305,6 @@ impl Map {
             track,
             is_resting: false,
             character: None,
-            is_soft: false,
         };
         for part in parts.iter() {
             let at = isometry(&part.pose);
@@ -333,10 +335,6 @@ impl Map {
                 offset: follows.then_some(offset),
             });
         }
-        let network = parts.first().and_then(|part| part.network.as_ref());
-        object.is_soft = object.character.is_some()
-            && network
-                .is_some_and(|own| own.authority == Authority::Server && !own.movement.is_empty());
         self.objects.insert(id, object);
         self.moving.insert(id);
         self.sort(id);
@@ -628,6 +626,7 @@ impl Map {
                 continue;
             };
             let place = at_place(object.track.at(tick + 1));
+            let is_soft = object.character.is_some();
             let mut is_near = false;
             for part in &object.parts {
                 let Some(collider) = self.colliders.get_mut(part.collider) else {
@@ -639,13 +638,13 @@ impl Map {
                 let aabb = collider.compute_aabb();
                 if aabb.intersects(region) {
                     collider.user_data = id.into();
-                    if !object.is_soft {
+                    if !is_soft {
                         near.tree.insert(aabb, index(part.collider));
                     }
                     is_near = true;
                 }
             }
-            if is_near && object.is_soft {
+            if is_near && is_soft {
                 near.soft.push(id);
             } else if is_near {
                 near.objects.push(id);
@@ -656,9 +655,11 @@ impl Map {
 }
 
 struct Near {
-    /// Without those that are soft.
+    /// Without other characters. A game only guesses where those are, and as walls they would throw its own
+    /// one around.
     tree: Bvh,
     objects: Vec<ObjectId>,
+    /// Other characters.
     soft: Vec<ObjectId>,
 }
 
@@ -880,7 +881,7 @@ impl Mover<'_> {
         }
     }
 
-    /// Goes a bit away from another predicted character that it is in.
+    /// Goes a bit away from another character that it is in.
     fn part(&mut self) {
         let at = self.pose();
         let shape = self.character.shape.clone();

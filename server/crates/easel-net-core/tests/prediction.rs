@@ -5,8 +5,8 @@ use easel_net_core::movement::Moving;
 use easel_net_core::packet::{decode, encode_answer, encode_transforms, Inputs, Packet};
 use easel_net_core::page::Page;
 use easel_net_core::{
-    json, ClientMessage, Code, Config, Correction, Game, Movements, ObjectId, Packages, Path,
-    PlayerInfo, Pose, ServerMessage, Simulation, SpawnData, Value, Vars,
+    json, Behaviour, ClientMessage, Code, Config, Correction, Game, Movements, ObjectId, Packages,
+    Path, PlayerInfo, Pose, ServerMessage, Simulation, SpawnData, Value, Vars, World,
 };
 use std::collections::VecDeque;
 
@@ -15,6 +15,14 @@ const PLAYER: &str = "prefabs/Player.prefab.json";
 
 struct Nothing;
 impl Game for Nothing {}
+
+/// A character that is not predicted.
+struct Walker;
+impl Behaviour for Walker {
+    fn tick(&mut self, world: &mut World, id: ObjectId, dt: f32) {
+        world.move_character(id, [5.0 * dt, 0.0, 0.0]);
+    }
+}
 
 /// Goes up by a metre in a second, and stays there.
 struct Lift;
@@ -49,6 +57,10 @@ fn files() -> [(String, Vec<u8>); 2] {
             json!({ "type": "rigidbody", "mass": 10 }),
             json!({ "type": "network-object" }),
         ]),
+        thing("Walker", [-15.0, 1.0, -15.0], [1.0; 3], vec![
+            json!({ "type": "character-controller" }),
+            json!({ "type": "network-object", "behaviour": "walker" }),
+        ]),
     ] });
     let player = json!({ "objects": [{ "id": "player", "name": "Player", "components": [
         { "type": "character-controller" },
@@ -73,6 +85,7 @@ impl Test {
         };
         let mut code = Code::new(|| Nothing, Packages::default());
         code.set_movements(movements());
+        code.add_behaviour("walker", || Walker);
         let mut server = Simulation::with_files(&config, &code, files()).unwrap();
         server.add_player(PlayerInfo {
             id: 1,
@@ -255,6 +268,20 @@ fn stays_where_it_is_when_what_it_stands_on_is_put_elsewhere() {
         .teleport(box_, there, [0.0, 0.0, 0.0, 1.0]);
     test.run(60, 6, &Value::Null, |_| false);
     assert!(distance(test.place(), [3.0, 1.0, 0.0]) < 0.1);
+}
+
+#[test]
+fn is_not_thrown_by_a_character_that_walks_by() {
+    let mut test = Test::new([-8.0, 1.2, -15.0]);
+    test.run(150, 6, &Value::Null, |_| false);
+    let walker = test.server.world().find("Walker").unwrap();
+    assert!(
+        test.server.world().position(walker)[0] > -9.5,
+        "it did not come by"
+    );
+    let largest = test.corrections.iter().map(|one| one.moved);
+    let largest = largest.fold(0.0, f32::max);
+    assert!(largest < 0.3, "{largest} m");
 }
 
 #[test]
