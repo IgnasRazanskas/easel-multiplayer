@@ -1,12 +1,52 @@
 // Scripts of a game for `server-rules.test.ts`, which run in the page and on a server. Easel writes the
 // `scriptTags` of the comments itself.
 import { Vec3, type Entity } from 'playcanvas';
-import { NetworkScript, type NetworkPlayer } from '../../index.js';
+import { NetworkScript, type ComponentArguments, type NetworkPlayer } from '../../index.js';
 
 const tag = (name: string, tags: object, parameters?: object[]): object => ({
   ...{ name, tags, kind: parameters ? 'function' : 'field' },
   ...(parameters && { parameters }),
 });
+
+/** The code of a component, as a package has it. */
+export class Bag extends NetworkScript {
+  static override component = {
+    type: 'bags:bag',
+    property: 'bag',
+    fields: [
+      { name: 'slots', type: 'number', default: 2 },
+      { name: 'items', type: 'json', array: true, schema: [{ name: 'name', type: 'string' }] },
+      { name: 'picture', type: 'asset' },
+    ],
+  };
+  static scriptTags = [
+    tag('items', { synced: '' }),
+    tag('put', { server: '' }, [{ name: 'item', type: 'string' }]),
+  ];
+  items: (string | null)[];
+  picture: string | null;
+  /** Only in games. */
+  seen: unknown[] = [];
+
+  constructor(
+    args: ComponentArguments<{ slots: number; items: { name: string }[]; picture: any }>,
+  ) {
+    super(args);
+    const { slots, items, picture } = args.data;
+    this.items = Array.from({ length: slots }, (_, i) => items[i]?.name ?? null);
+    this.picture = picture?.name ?? null;
+  }
+
+  /** @server */
+  put(item: string): void {
+    this.items[this.items.indexOf(null)] = item;
+  }
+
+  itemsChanged(items: unknown[], old?: unknown[]): void {
+    this.seen.push([items, old]);
+  }
+}
+export const bagOf = (entity: Entity): Bag => (entity as unknown as { bag: Bag }).bag;
 
 /** Writes down what its rules hear, for everyone. */
 export class Arena extends NetworkScript {
@@ -25,7 +65,11 @@ export class Arena extends NetworkScript {
   serverStart(): void {
     const { entity, goal, power } = this;
     this.said.push('start', power, goal!.name, goal!.getPosition());
-    this.said.push(entity.getEulerAngles().y.toFixed(1), this.app.network.findByName('Chair'));
+    const chair = this.app.network.findByName('Chair')!;
+    this.said.push(entity.getEulerAngles().y.toFixed(1), chair);
+    // Whichever of them starts first.
+    bagOf(chair).put('key');
+    this.said.push(...bagOf(chair).items, bagOf(chair).picture);
     entity.on('land', (height: number) => this.said.push('land', height));
   }
 

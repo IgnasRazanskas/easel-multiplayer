@@ -1,12 +1,14 @@
 # Server code in a package
 
+**Most packages do not need this.** [Rules in scripts](scripts.md#in-a-package), in TypeScript or JavaScript, also run in single player and on the ready-made server,
+and nobody has to install Rust. This page is for a package that needs more, such as heavy calculations or its own kind of movement.
+
 A package of Easel can bring code of its own for [the server](multiplayer.md#the-server) of a game: an inventory that
 decides who gets an item, doors that only open with a key, or bots. The code is in Rust and is compiled into the server of
 every game that links the package. So those games need [a server in Rust](rust-server.md), and the ready-made one leaves the code out and says so. This page is for those who write such a package. What a game itself does on the server
 goes into its `server/src/main.rs`, see [A server in Rust](rust-server.md).
 
 The package needs Multiplayer, but no code that extends the editor, and nothing in Multiplayer has to know about it.
-[Inventory](https://github.com/IgnasRazanskas/easel-inventory) is a complete example.
 
 ## Files
 
@@ -59,8 +61,8 @@ easel-net-core = { path = "../easel-net-core", version = "1.0" }
 
 The path is that in a game, where all crates are next to each other in `server/crates/`. In the folder of the package it leads nowhere;
 see [Testing](#testing). `version` makes Rust say so if a game has crates that are too old for the package. The crate can use others of
-its own package by `path = "../doors-rules"`, and any from crates.io. For another package that it needs, such as Inventory, it is
-`inventory-server = { path = "../inventory-server", version = "1.0" }`; that package has to be in `easel.dependencies` too.
+its own package by `path = "../doors-rules"`, and any from crates.io. For another package that it needs, such as `locks`, it is
+`locks-server = { path = "../locks-server", version = "1.0" }`; that package has to be in `easel.dependencies` too.
 
 ## The code
 
@@ -316,7 +318,7 @@ fn opens() {
 ```
 
 To test without a game, such as on GitHub, copy `server/` of Multiplayer to a temporary folder, put the crate into its `crates/`, and write the components
-of the package to `crates/easel-packages/packages.json`. `test/server.mjs` of [Inventory](https://github.com/IgnasRazanskas/easel-inventory) does that.
+of the package to `crates/easel-packages/packages.json`.
 
 ## What is not possible yet
 

@@ -43,9 +43,9 @@ server, finished servers, hosting and Steam. The AI in Easel reads it too. Those
 
 ## Packages that build on it
 
-Another package can bring code for the server, and variables and calls that never clash with those of the game or of other packages.
-[Server code in a package](docs/server-code.md) says how to write one, and
-[Inventory](https://github.com/IgnasRazanskas/easel-inventory) is an example.
+Another package can bring rules for its scripts and components, whose names never clash with those of the game or of other packages.
+[Rules in a package](docs/scripts.md#in-a-package) says how to write them, and
+[Inventory](https://github.com/IgnasRazanskas/easel-inventory) is an example. A package can also bring [code in Rust](docs/server-code.md).
 
 ## Projects from before this package
 

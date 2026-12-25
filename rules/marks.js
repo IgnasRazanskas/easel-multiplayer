@@ -15,9 +15,15 @@ const BY_THEMSELVES = new Map([
   ['predictedUpdate', 'in the game of the player and on the server'],
 ]);
 
-/** The name that scenes and other scripts use, as PlayCanvas takes it. */
+/** The name that scenes and other scripts use, as PlayCanvas takes it. Of a component, its type. */
 export const nameOf = (type) =>
-  type.scriptName ?? type.__name ?? type.name.replace(/^[A-Z]/, (first) => first.toLowerCase());
+  type.component?.type ??
+  type.scriptName ??
+  type.__name ??
+  type.name.replace(/^[A-Z]/, (first) => first.toLowerCase());
+
+/** What messages call a class, by its name or that of what it adds: `script` or `component`. */
+export const kindOf = (name) => (name.includes(':') ? 'component' : 'script');
 
 /**
  * What the comments of a script say with `@synced`, `@predicted`, `@server`, `@all` and `@owner`, also in the classes
@@ -45,9 +51,18 @@ export function marksOf(type) {
     );
   }
   if (!Object.hasOwn(type, 'scriptTags')) {
+    const place = type.component
+      ? 'The class has to be in game/ of its package,'
+      : 'The script has to be in src/scripts, with its class';
     marks.problems.push(
-      'Easel did not read its comments, so nothing in it is synced, predicted or called. The script has to be in src/scripts, with its class at the top level of the file. In an older game, “Get What It Needs…” in the Package Manager updates easel-packages.mjs.',
+      `Easel did not read its comments, so nothing in it is synced, predicted or called. ${place} at the top level of the file. In an older game, “Get What It Needs…” in the Package Manager updates easel-packages.mjs.`,
     );
+  }
+  if (type.component) {
+    const isThere = (name) => typeof type.prototype[name] === 'function';
+    for (const name of [...IN_GAMES, 'predictedUpdate'].filter(isThere)) {
+      marks.problems.push(`“${name}” only runs in scripts, and not in the code of a component.`);
+    }
   }
   known.set(type, marks);
   return marks;

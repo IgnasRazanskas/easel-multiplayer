@@ -214,12 +214,16 @@ impl Loader {
     }
 }
 
+/// The scripts of an object, and the components of packages, whose code can have rules too.
 fn scripts_of(file: &SceneFile, components: &[Value]) -> Value {
     let scripts = components.iter().filter_map(|component| {
-        let name = component["type"].as_str()?.strip_prefix("script:")?;
+        let kind = component["type"].as_str().filter(|kind| kind.contains(':'))?;
         if component["enabled"] == false {
             return None;
         }
+        let Some(name) = kind.strip_prefix("script:") else {
+            return Some(easel_net::json!({ "name": kind, "attributes": component }));
+        };
         let fields = file.scripts.get(name).map(|script| &script["attributes"]);
         let attributes = &component["attributes"];
         Some(easel_net::json!({ "name": name, "attributes": attributes, "fields": fields }))

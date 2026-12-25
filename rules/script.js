@@ -1,5 +1,5 @@
 import { Entity, Script } from 'playcanvas';
-import { HALF, marksOf, nameOf, newProblems, prepare } from './marks.js';
+import { HALF, kindOf, marksOf, nameOf, newProblems, prepare } from './marks.js';
 import { hasEntities, pack, unpack } from './values.js';
 
 /** Why a game that is not connected has no rules. */
@@ -12,6 +12,16 @@ export const LEFT_OUT = '"playAlone" in server/server.json left the rules out of
 export class NetworkScript extends Script {
   /** The player whose call runs now. Null in games, and if another rule called it. */
   caller = null;
+
+  /** The code of a component can be on an entity without scripts, which the engine would ask. */
+  get enabled() {
+    return this.constructor.component ? this._enabled && this.entity.enabled : super.enabled;
+  }
+
+  set enabled(isEnabled) {
+    if (this.constructor.component) this._enabled = Boolean(isEnabled);
+    else super.enabled = isEnabled;
+  }
 }
 
 /** What a script is while it runs in a game. */
@@ -36,7 +46,7 @@ class GameHalf {
   }
 
   get where() {
-    return `the script “${this.name}” on “${this.object.entity.name}”`;
+    return `the ${kindOf(this.name)} “${this.name}” on “${this.object.entity.name}”`;
   }
 
   /** What the game shows can go wrong without anything else going wrong. */
@@ -60,12 +70,17 @@ function idOf(value) {
   throw new Error(`“${value.name}” has no Network Object component, so rules do not know it.`);
 }
 
-/** Lets a script of a game hear of its rules. Before it starts. */
+/**
+ * Lets a script of a game, or the code of a component, hear of its rules. Before it starts.
+ * @returns What tells it the first values of its synced fields. Scripts do that themselves after they started.
+ */
 export function connectScript(script, object) {
   const type = script.constructor;
   const name = nameOf(type);
   const { synced, predicted, calls } = marksOf(type);
-  for (const problem of newProblems(type)) console.error(`The script “${name}”: ${problem}`);
+  for (const problem of newProblems(type)) {
+    console.error(`The ${kindOf(name)} “${name}”: ${problem}`);
+  }
   prepare(type);
   const { network } = object;
   const half = new GameHalf(network, object, name);
@@ -88,12 +103,16 @@ export function connectScript(script, object) {
   };
   object.on('spawn', takeAll);
   takeAll();
+  const start = () => {
+    for (const field of fields.values()) field.start();
+  };
   // Each script has its own `postInitialize`, and forgets to call that of the class it extends.
   const own = script.postInitialize;
   script.postInitialize = () => {
     own?.call(script);
-    for (const field of fields.values()) field.start();
+    start();
   };
+  return start;
 }
 
 /** Lets a game see what it predicts of its own character. */

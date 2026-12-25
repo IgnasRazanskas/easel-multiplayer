@@ -1,6 +1,6 @@
 import { Quat, Vec3 } from 'playcanvas';
 import { showInPage } from './errors.js';
-import { nameOf } from './marks.js';
+import { kindOf, nameOf } from './marks.js';
 import { isMovement } from './movement.js';
 import { Rules } from './runtime.js';
 import { connectScript, LEFT_OUT, NetworkScript } from './script.js';
@@ -84,33 +84,37 @@ export class LocalRules {
 
   /** A scene or prefab, before its scripts start. */
   add({ kind, root, objects, entities }) {
+    const starting = [];
     for (const { id, components, tags } of objects) {
       const entity = entities.get(id);
       const object = entity?.network;
       const scripts = [];
-      for (const { type, attributes, enabled } of components) {
-        if (!type.startsWith(SCRIPT)) continue;
-        const name = type.slice(SCRIPT.length);
-        const script = entity.script?.[name];
+      for (const component of components) {
+        const { type, enabled } = component;
+        const isScript = type.startsWith(SCRIPT);
+        const name = isScript ? type.slice(SCRIPT.length) : type;
+        const script = isScript ? entity.script?.[name] : codeOf(type, entity);
         const hasRules = script instanceof NetworkScript;
+        if (!isScript && !hasRules) continue;
         if (hasRules && !object) {
           const where =
             kind === 'prefab'
               ? 'It has to be on the top object of its prefab, and that'
               : 'The object';
           console.error(
-            `The script “${name}” on “${entity.name}” has rules, which do not run. ${where} needs a Network Object component.`,
+            `The ${kindOf(name)} “${name}” on “${entity.name}” has rules, which do not run. ${where} needs a Network Object component.`,
           );
         } else if (hasRules) {
           // Easel wrote that into the class with the functions that it emptied.
           if (script.constructor.leftOut) this.isLeftOut = true;
           else this.types.set(nameOf(script.constructor), script.constructor);
-          connectScript(script, object);
+          const start = connectScript(script, object);
+          if (!isScript) starting.push(start);
         }
         if (enabled === false) continue;
         if (hasRules && object && isMovement(script.constructor)) object.movement ||= name;
-        const fields = this.app.scripts.getSchema?.(name)?.attributes;
-        scripts.push({ name, attributes, fields });
+        const fields = isScript && this.app.scripts.getSchema?.(name)?.attributes;
+        scripts.push({ name, attributes: isScript ? component.attributes : component, fields });
       }
       if (tags?.includes(SPAWN_POINT)) this.addSpawnPoint(entity);
       if (!object) continue;
@@ -119,6 +123,7 @@ export class LocalRules {
     }
     this.start();
     if (this.expected?.root === root) this.spawned(this.expected);
+    for (const start of starting) start();
   }
 
   keep(item) {
@@ -454,7 +459,7 @@ export class LocalRules {
       send: (id, to, player, name, text) => {
         const args = JSON.parse(text);
         if (to === 'player' && player !== PLAYER) return undefined;
-        if (id === 0) return tell(() => this.network.fire(`rpc:${name}`, args, 0));
+        if (id === 0) return tell(() => this.network.told(name, args, 0));
         return act(id, ({ object }) => {
           if (to !== 'owner' || object.owner === PLAYER) tell(() => object.receive(name, args, 0));
         });
@@ -537,7 +542,7 @@ export class LocalRules {
     const { id, prefab, waiting, object } = item;
     // Servers spawn prefabs without a Network Object too.
     const real = this.known.get(root.network) ?? this.keep(new Item(this.network.addObject(root)));
-    real.prefab = prefab;
+    real.prefab = real.object.prefab = prefab;
     real.object.owner = object.owner;
     this.enter(real, id);
     const entity = rules.entity(id);
@@ -554,6 +559,14 @@ export class LocalRules {
     if (this.known.has(item.object)) item.entity.destroy();
   }
 }
+
+/** What a package made of a component, which is somewhere on the entity. Undefined without rules. */
+const codeOf = (type, entity) =>
+  type.includes(':')
+    ? Object.values(entity).find(
+        (value) => value instanceof NetworkScript && nameOf(value.constructor) === type,
+      )
+    : undefined;
 
 const NOWHERE = [0, 0, 0, 0, 0, 0, 1, 1, 1, 1];
 // Kept, so that showing many objects makes no garbage.

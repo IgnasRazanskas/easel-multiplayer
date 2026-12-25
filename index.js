@@ -13,6 +13,7 @@ import { LocalRules } from './rules/local.js';
 import { nameOf } from './rules/marks.js';
 import { Movements } from './rules/movement.js';
 import { NetworkScript } from './rules/script.js';
+import { unpack } from './rules/values.js';
 
 export { NetworkScript };
 
@@ -127,6 +128,8 @@ export class NetworkObject extends EventHandler {
   isPredicted = false;
   /** Whether it stands on something. Only known while it is predicted. */
   isGrounded = false;
+  /** The path of the prefab that it was spawned from. Null for an object of the scene. */
+  prefab = null;
 
   constructor(network, entity, settings) {
     super();
@@ -614,6 +617,12 @@ export class Network extends EventHandler {
     return serverPackages.find((owner) => names.some((name) => name.startsWith(`${owner}/`)));
   }
 
+  /** A call that is about no object. That of a rule can have entities and vectors in it. */
+  told(name, args, from) {
+    const entityOf = (id) => this.find(id) ?? null;
+    this.fire(`rpc:${name}`, unpack(args, entityOf), from);
+  }
+
   /** The entity that the server gave a number. */
   find(id) {
     return this.records.get(id)?.object?.entity ?? this.rules.find(id);
@@ -944,7 +953,7 @@ const HANDLERS = {
     });
   },
   rpc(network, { id, name, args, from }) {
-    if (id === 0) network.fire(`rpc:${name}`, args, from);
+    if (id === 0) network.told(name, args, from);
     else network.records.get(id)?.run((object) => object.receive(name, args, from));
   },
   pong(network, { time, server }) {

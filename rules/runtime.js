@@ -1,5 +1,5 @@
 import { Vec3 } from 'playcanvas';
-import { attributeOf } from './attributes.js';
+import { attributeOf, fieldsOf } from './attributes.js';
 import { Emitter } from './emitter.js';
 import {
   explain,
@@ -11,7 +11,7 @@ import {
   RulesPrefab,
 } from './entity.js';
 import { Errors } from './errors.js';
-import { HALF, marksOf, nameOf, newProblems, prepare } from './marks.js';
+import { HALF, kindOf, marksOf, nameOf, newProblems, prepare } from './marks.js';
 import { Movements } from './movement.js';
 import { describeParameters, pack, readArguments, unpack } from './values.js';
 
@@ -21,6 +21,12 @@ const APP_ONLY_IN_GAMES = {
 };
 const idOf = (value) => (value instanceof RulesEntity ? value.id : undefined);
 const isEntity = (value) => value instanceof RulesEntity;
+
+/** A name that is not there is a mistake of the one who spawns. */
+function checkGiven(given, fields) {
+  const wrong = Object.keys(given).find((key) => !(key in fields));
+  if (wrong) throw new Error(`It was spawned with “${wrong}”, which it does not have.`);
+}
 
 /** What a script is while it runs as rules. */
 class RulesHalf {
@@ -146,7 +152,8 @@ export class Rules {
    * Its scripts start after the function that runs now.
    * @param {string | { prefab: string }} prefab - A path, or an attribute that names a prefab.
    * @param options.at - An entity or a marker to put it at, in place of `position` and `rotation`.
-   * @param options.scripts - Values for the fields of its scripts, by their names.
+   * @param options.scripts - Values for the fields of its scripts, by their names. Those of components of
+   *   packages go by their types.
    */
   spawn(prefab, { at, position, rotation, owner, scripts } = {}) {
     const path = typeof prefab === 'string' ? prefab : prefab?.prefab;
@@ -162,7 +169,7 @@ export class Rules {
     const id = this.host.spawn(path, x, y, z, rx, ry, rz, w, idOfPlayer(owner));
     if (scripts) this.given.set(id, scripts);
     const entity = this.entity(id);
-    entity.isStarting = true;
+    entity.starts([...this.types.values()].flatMap(({ component }) => component ?? []));
     return entity;
   }
 
@@ -213,7 +220,8 @@ export class Rules {
 
   explainProblems(type) {
     for (const problem of newProblems(type)) {
-      this.host.error(`The script “${nameOf(type)}”: ${problem}`);
+      const name = nameOf(type);
+      this.host.error(`The ${kindOf(name)} “${name}”: ${problem}`);
     }
   }
 
@@ -245,53 +253,57 @@ export class Rules {
     const { waiting } = entity;
     if (!waiting) return;
     entity.waiting = null;
-    entity.isStarting = false;
+    entity.created();
     const given = this.given.get(entity.id) ?? {};
     this.given.delete(entity.id);
     for (const { name, attributes, fields } of waiting) {
       const type = this.types.get(name);
       if (type) this.add(entity, name, type, attributes ?? {}, fields ?? {}, given[name]);
-      else
+      else if (kindOf(name) === 'script')
         entity.explainScript(
           name,
           `The script “${name}” on “${entity.name}” only runs in games. Rules can use scripts that extend NetworkScript.`,
         );
     }
-    const missing = Object.keys(given).find(
-      (name) => !entity.scripts.some((s) => s[HALF].name === name),
-    );
+    // Of one that had an error, the console knows already.
+    const isThere = (name) => this.types.has(name) && waiting.some((one) => one.name === name);
+    const missing = Object.keys(given).find((name) => !isThere(name));
     if (missing) {
       this.host.error(
-        `“${entity.name}” was spawned with values for the script “${missing}”, which it does not have.`,
+        `“${entity.name}” was spawned with values for the ${kindOf(missing)} “${missing}”, which it does not have.`,
       );
     }
   }
 
   add(entity, name, type, attributes, fields, given = {}) {
+    const { component } = type;
     const half = new RulesHalf(this, entity, name, marksOf(type));
     const script = this.guard({ [HALF]: half, entity }, () => {
       prepare(type);
-      const script = new type({ app: this.app, entity, enabled: true });
-      this.connectState(script, half);
       const named = {
         entity: (id) => this.named(entity, id),
         asset: (file) => new RulesAsset(file),
       };
+      const about = { app: this.app, entity, enabled: true };
+      if (component) {
+        const data = fieldsOf(component.fields ?? [], attributes, named);
+        checkGiven(given, data);
+        return new type({ ...about, data: { ...data, ...given } });
+      }
+      const script = new type(about);
+      this.connectState(script, half);
       for (const [key, field] of Object.entries(fields)) {
         const value = attributes[key] ?? field.default;
         const isKept = half.marks.predicted.includes(key); // Rust has it already
         if (value !== undefined && !isKept) script[key] = attributeOf(field, value, named);
       }
-      for (const key of Object.keys(given)) {
-        if (!(key in script))
-          throw new Error(`It was spawned with “${key}”, which it does not have.`);
-      }
+      checkGiven(given, script);
       return Object.assign(script, given);
     });
     if (!script) return;
     script[HALF] = half;
     script.caller = null;
-    entity.addScript(name, script);
+    entity.addScript(name, script, component?.property);
     if (typeof script.serverUpdate === 'function') this.updating.push(script);
     if (half.marks.synced.length > 0) this.syncing.push(script);
   }
@@ -474,7 +486,8 @@ export class Rules {
 
   nameOf(script) {
     if (!script) return 'A script';
-    return `The script “${script[HALF].name}” on “${script.entity.name}”`;
+    const { name } = script[HALF];
+    return `The ${kindOf(name)} “${name}” on “${script.entity.name}”`;
   }
 
   report(script, error) {

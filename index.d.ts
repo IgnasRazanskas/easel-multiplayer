@@ -76,6 +76,11 @@ export class NetworkObjectScope extends NetworkScope {
  * `predictedUpdate` changes and needs in the next step.
  */
 export class NetworkScript extends Script {
+  /**
+   * Only for the code of a component that a package adds, which can have rules like a script: what the file in
+   * `components/` says about it. Its constructor gets {@link ComponentArguments}, in games and for the rules.
+   */
+  static component?: ComponentDescription;
   /** The player who called the rule that runs now. Null in games, and if another rule called it. */
   readonly caller: NetworkPlayer | null;
 }
@@ -98,6 +103,24 @@ export interface NetworkScript {
    * with `@predicted`. The class says what `input` can be: `static input = { x: 0, jump: false }`.
    */
   predictedUpdate?(mover: Mover, input: object, dt: number): void;
+}
+
+/** A file in `components/` of a package. */
+export interface ComponentDescription {
+  /** Such as `inventory:container`. */
+  readonly type: string;
+  /** What it is called on entities, such as `container`. */
+  readonly property: string;
+  readonly fields?: readonly object[];
+}
+
+/** What the constructor of a class with a `static component` gets. */
+export interface ComponentArguments<Data = Record<string, any>> {
+  app: AppBase;
+  entity: Entity;
+  enabled?: boolean;
+  /** All of its fields, with the defaults of those that were left alone. */
+  data: Data;
 }
 
 /** Moves a character during `predictedUpdate`. */
@@ -132,7 +155,10 @@ export interface SpawnOptions {
   at?: Entity;
   /** The player it belongs to, or its id. Default: nobody. */
   owner?: NetworkPlayer | number | null;
-  /** Values for the fields of its scripts with rules, by their names: `{ bullet: { damage: 5 } }`. */
+  /**
+   * Values for the fields of its scripts with rules, by their names: `{ bullet: { damage: 5 } }`. Those of
+   * components go by their types: `{ 'inventory:container': { slots: 4 } }`.
+   */
   scripts?: Record<string, Record<string, unknown>>;
 }
 
@@ -144,6 +170,8 @@ export class NetworkObject extends EventHandler {
   readonly authority: NetworkSettings['authority'];
   readonly vars: Readonly<Record<string, unknown>>;
   readonly entity: Entity;
+  /** The path of the prefab that it was spawned from. Null for an object of the scene. */
+  readonly prefab: string | null;
   readonly isSpawned: boolean;
   /** Whether it belongs to this player. Also true offline. */
   readonly isOwner: boolean;

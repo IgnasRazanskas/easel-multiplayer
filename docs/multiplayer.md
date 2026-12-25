@@ -19,7 +19,7 @@ Four things make a game multiplayer:
 
 A character can react at once and still be decided by the server: see [Predicted movement](prediction.md).
 
-Other packages can build on this one and bring [code for the server](server-code.md) with them, such as an inventory. Those who want to
+Other packages can build on this one and bring [rules](scripts.md#in-a-package) with them, such as an inventory. Those who want to
 write a part of the server in Rust can do that: see [A server in Rust](rust-server.md). Most games do not need it.
 
 A game that is not connected runs as if there was no network, and simulates everything itself. The

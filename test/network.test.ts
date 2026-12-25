@@ -399,10 +399,11 @@ it('stays as it is when its component changes in Easel during Play', async () =>
   await join(spawned(3, { scene: 'Crate' }));
   const entity = app.root.findByName('Crate') as Entity;
   const { network: component } = entity;
-  game.hooks.update(component, { type: 'network-object', authority: 'owner' });
+  const { hooks } = game.componentOf();
+  hooks.update!(component, { type: 'network-object', authority: 'owner' });
   game.removeComponent(entity);
   expect(entity.network).toBe(component);
-  expect(game.hooks.add(entity, {})).toBe(component);
+  expect(hooks.add(entity, {})).toBe(component);
   expect(component!.authority).toBe('server');
   entity.destroy();
   expect(entity.network).toBe(component); // scripts can still ask who owned it

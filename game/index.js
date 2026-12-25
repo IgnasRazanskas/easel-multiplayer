@@ -23,6 +23,7 @@ export function setup(app, game) {
   const scenes = new WeakSet();
   game.onEntities((added) => {
     const { kind, path, root, objects, entities } = added;
+    if (kind === 'prefab' && root.network) root.network.prefab = path;
     network.rules.add(added);
     if (kind === 'prefab') {
       if (path && root.network && !root.network.isSpawned) {

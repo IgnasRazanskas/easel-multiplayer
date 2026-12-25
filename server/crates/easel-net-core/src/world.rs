@@ -410,7 +410,8 @@ impl World {
     }
 
     /// The scripts of an object that are switched on, as a list of `{ name, attributes, fields }`. `fields`
-    /// is what Easel read about the attributes, such as their types and defaults.
+    /// is what Easel read about the attributes, such as their types and defaults. Components of packages are
+    /// in it too, by their types and without `fields`.
     pub fn scripts(&self, id: ObjectId) -> &Value {
         let object = self.objects.get(&id);
         object.map_or(&NULL, |object| &object.scripts)

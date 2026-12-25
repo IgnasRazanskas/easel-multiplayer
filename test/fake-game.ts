@@ -1,6 +1,7 @@
 import { Entity, type Application, type Quat, type Vec3 } from 'playcanvas';
 import { setup } from '../game/index.js';
-import type { NetworkGame } from '../index.js';
+import type { ComponentDescription, NetworkGame } from '../index.js';
+import { fieldsOf } from '../rules/attributes.js';
 
 /** An object as it is in a scene file, with only what these tests need. */
 export interface SceneObject {
@@ -53,9 +54,10 @@ export class FakeBody {
 
 interface Hooks {
   add(entity: Entity, data: object): unknown;
-  update(component: unknown, data: object): void;
-  remove(component: unknown): void;
+  update?(component: unknown, data: object): void;
+  remove?(component: unknown): void;
 }
+const OWN: ComponentDescription = { type: 'network-object', property: 'network' };
 interface NewEntities {
   kind: 'scene' | 'prefab';
   path: string | null;
@@ -72,25 +74,33 @@ export const bodyOf = (entity: Entity): FakeBody =>
  * components of packages, listeners, and then scripts.
  */
 export class FakeGame implements NetworkGame {
-  hooks!: Hooks;
+  private readonly components: { about: ComponentDescription; hooks: Hooks }[] = [];
   private readonly bodies: FakeBody[] = [];
   private readonly paths = new WeakMap<object, string>();
   private readonly listeners: ((added: NewEntities) => void)[] = [];
 
   constructor(private readonly app: Application) {
-    setup(app, {
-      ...{ loadPrefab: this.loadPrefab, addPrefab: this.addPrefab },
-      addToApp: (name: string, value: unknown) => Object.assign(app, { [name]: value }),
-      addComponent: (type: string, hooks: Hooks) => {
-        if (type === 'network-object') this.hooks = hooks;
-      },
-      onEntities: (listener: (added: NewEntities) => void) => void this.listeners.push(listener),
-    });
+    this.start(setup, [OWN]);
     app.on('update', (dt: number) => {
       app.fire('physics:step', dt);
       this.bodies.forEach((body) => body.step(dt));
       app.fire('physics:frame', 0, dt);
     });
+  }
+
+  /** Runs the code of a package that begins with the game. */
+  start(setup: (app: Application, game: never) => void, types: ComponentDescription[]): void {
+    const { app } = this;
+    const game = {
+      ...{ loadPrefab: this.loadPrefab, addPrefab: this.addPrefab },
+      addToApp: (name: string, value: unknown) => Object.assign(app, { [name]: value }),
+      addComponent: (type: string, hooks: Hooks) => {
+        const about = types.find((one) => one.type === type);
+        if (about) this.components.push({ about, hooks });
+      },
+      onEntities: (listener: (added: NewEntities) => void) => void this.listeners.push(listener),
+    };
+    setup(app, game as never);
   }
 
   readonly loadPrefab = async (path: string): Promise<object> => {
@@ -168,21 +178,33 @@ export class FakeGame implements NetworkGame {
   private addComponents(objects: SceneObject[], entities: Map<string, Entity>): void {
     for (const { id, components } of objects) {
       const entity = entities.get(id)!;
-      const data = components.find(({ type }) => type === 'network-object');
-      if (data && data.enabled !== false) {
-        const component = this.hooks.add(entity, data);
-        Object.assign(entity, { network: component });
-        entity.once('destroy', () => this.removeComponent(entity));
+      for (const { about, hooks } of this.components) {
+        const { type, property, fields = [] } = about;
+        const data = components.find((component) => component.type === type);
+        if (!data || data.enabled === false) continue;
+        const named = {
+          entity: (id: string) => entities.get(id) ?? null,
+          asset: (name: string) => ({ name }),
+        };
+        const values = about === OWN ? data : fieldsOf(fields, data, named);
+        Object.assign(entity, { [property]: hooks.add(entity, values) });
+        entity.once('destroy', () => this.removeComponent(entity, type));
       }
       if (bodyOf(entity)) this.app.fire('physics:body', entity, bodyOf(entity));
     }
   }
 
+  componentOf(type = OWN.type): { about: ComponentDescription; hooks: Hooks } {
+    return this.components.find(({ about }) => about.type === type)!;
+  }
+
   /** As Easel does when the entity goes, or the component during Play. */
-  removeComponent(entity: Entity): void {
-    const { network } = entity;
-    delete entity.network;
-    this.hooks.remove(network);
+  removeComponent(entity: Entity, type = OWN.type): void {
+    const { about, hooks } = this.componentOf(type);
+    const components = entity as unknown as Record<string, unknown>;
+    const component = components[about.property];
+    delete components[about.property];
+    hooks.remove?.(component);
   }
 
   private report(added: NewEntities): void {

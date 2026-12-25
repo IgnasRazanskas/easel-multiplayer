@@ -133,11 +133,10 @@ export class RulesPrefab {
   }
 }
 
-/** An asset in an attribute, which rules only know the file of. */
+/** An asset in an attribute, which rules only know the file of. That is its name in games too. */
 export class RulesAsset {
   constructor(path) {
-    this.file = path;
-    this.name = path.split('/').pop();
+    this.file = this.name = path;
   }
 }
 explain(RulesAsset.prototype, ['resource', 'resources', 'ready', 'getFileUrl'], (name) =>
@@ -212,10 +211,12 @@ class RulesNetworkObject {
   isOwner = false;
   hasAuthority = true;
 
-  constructor(entity, owner) {
+  constructor(entity, owner, prefab) {
     this.#entity = entity;
     /** The id of the player it belongs to, or 0. */
     this.owner = owner;
+    /** The path of the prefab that it was spawned from. Null for an object of the scene. */
+    this.prefab = prefab;
   }
 
   get id() {
@@ -283,20 +284,38 @@ export class RulesEntity extends RulesPlace {
     this.id = id;
     /** Its id in the scene file. */
     this.guid = scene;
-    this.prefab = prefab;
     this.physics = new RulesBody(this);
-    this.network = new RulesNetworkObject(this, owner);
+    this.network = new RulesNetworkObject(this, owner, prefab);
   }
 
   get script() {
     if (!this.isStarting) return this.#scripts;
-    throw new Error(
-      `The scripts of “${this.name}” start after the function that spawned it. Give them values with network.spawn(prefab, { scripts: { <script>: { <field>: value } } }).`,
-    );
+    throw new Error(this.whyNot('scripts', '<script>'));
   }
 
-  addScript(name, script) {
+  whyNot(what, name) {
+    return `The ${what} of “${this.name}” start after the function that spawned it. Give them values with network.spawn(prefab, { scripts: { ${name}: { <field>: value } } }).`;
+  }
+
+  /** @param components - What packages describe, whose properties cannot be used until {@link created}. */
+  starts(components) {
+    this.isStarting = true;
+    this.soon = components.map(({ type, property }) => {
+      explain(this, [property], () => this.whyNot('components', `'${type}'`));
+      return property;
+    });
+  }
+
+  /** Its scripts are made next. */
+  created() {
+    this.isStarting = false;
+    for (const property of this.soon ?? []) delete this[property];
+  }
+
+  /** @param property - The name that a component has here, besides that of its type. */
+  addScript(name, script, property) {
     this.#scripts[name] = script;
+    if (property) this[property] = script;
     this.scripts.push(script);
   }
 

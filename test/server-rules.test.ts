@@ -12,7 +12,7 @@ import { afterAll, afterEach, beforeAll, expect, it, vi } from 'vitest';
 import type { Network } from '../index.js';
 import { buildMovement, canBuild } from './build-movement.js';
 import { FakeGame, type SceneObject } from './fake-game';
-import { Arena, Ball, Chair } from './scripts/arena';
+import { Arena, Bag, bagOf, Ball, Chair } from './scripts/arena';
 import { Runner, Runners } from './scripts/runner';
 
 const PROGRAM =
@@ -26,6 +26,7 @@ const place = (...position: number[]): SceneObject['components'][number] => ({
 const floor = { ...place(0, -0.5, 0), scale: [100, 1, 100] };
 const network = { type: 'network-object' };
 const fields = { goal: { type: 'entity' }, power: { type: 'number', default: 2 } };
+const BAG = { type: 'bags:bag', items: [{ name: 'apple' }], picture: 'images/bag.png' };
 const SCENE = {
   scripts: { arena: { attributes: fields }, chair: { attributes: {} } },
   objects: [
@@ -39,7 +40,7 @@ const SCENE = {
     },
     { id: 'Goal', components: [place(1, 2, 3)] },
     { id: 'Start', tags: ['spawn-point'], components: [place(3, 1, 0)] },
-    { id: 'Chair', components: [place(0, 0, 5), network, { type: 'script:chair' }] },
+    { id: 'Chair', components: [place(0, 0, 5), network, { type: 'script:chair' }, BAG] },
     { id: 'Runners', components: [place(0, 0, 0), network, { type: 'script:runners' }] },
     { id: 'Floor', components: [floor, { type: 'collider' }] },
   ],
@@ -150,6 +151,12 @@ function createGame(): { app: Application; network: Network; arena: Arena; chair
   app.scripts.addSchema('arena', { attributes: fields } as never);
   app.scripts.addSchema('runner', RUNNER.scripts.runner as never);
   const game = new FakeGame(app);
+  const add = (entity: Entity, data: object): Bag => new Bag({ app, entity, data: data as never });
+  game.start(
+    (_, own: { addComponent: (type: string, hooks: object) => void }) =>
+      own.addComponent('bags:bag', { add }),
+    [Bag.component],
+  );
   game.addScene(SCENE.objects as SceneObject[], undefined, 'scenes/Main.scene.json');
   const script = <T>(name: string, type: string): T =>
     game.find(name).script!.get(type) as unknown as T;
@@ -206,7 +213,7 @@ function saidBy({ said }: Arena): unknown[] {
 }
 
 const EXPECTED = [
-  ...['start', 7, 'Goal', '[1, 2, 3]', '90.0', 'entity Chair'],
+  ...['start', 7, 'Goal', '[1, 2, 3]', '90.0', 'entity Chair', 'apple', 'key', 'images/bag.png'],
   ...['joined', false, 'Ada', { color: 'red' }],
   ...['timer', true, 'begin', 4, 'Ada', 'Start', 'Ball', '[3, 1, 0]'],
   ...['ball', 4, true, 'land', 1, 'later', true, true, false, 'stop', true],
@@ -224,6 +231,14 @@ async function followTheScript(game: ReturnType<typeof createGame>): Promise<voi
   await play(() => arena.said.includes('stop') && !isThere());
   expect(saidBy(arena)).toEqual(EXPECTED);
   expect(arena.heardHere).toEqual(['ball']);
+  const bag = bagOf(app.root.findByName('Chair') as Entity);
+  expect(bag.seen).toEqual([
+    [['apple', null], undefined],
+    [
+      ['apple', 'key'],
+      ['apple', null],
+    ],
+  ]);
 }
 
 it('runs the rules in a game that is played alone', async () => {

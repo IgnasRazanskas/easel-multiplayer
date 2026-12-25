@@ -153,25 +153,27 @@ PlayCanvas and Easel, with the same names:
 | `physics.applyImpulse(impulse)`                                                    | Pushes it once                                                                                                       |
 | `physics.character.move(delta)`, `.jump(speed)`, `.grounded`                       | For a Character Controller                                                                                           |
 | `network.id`, `network.owner`, `network.setOwner(player)`                          | Its number, and the player that it belongs to. `setOwner(null)` is nobody                                            |
+| `network.prefab`                                                                   | The path of the prefab that it was spawned from. Null for an object of the scene. Games have it too                  |
 | `network.input`                                                                    | What its owner gave [`sendInput`](multiplayer.md#input-for-the-server), or null. Not checked, so look at every field |
 | `network.teleport(position, rotation)`                                             | Puts it somewhere at once. Also for objects with the authority **Owner**, which rules cannot move otherwise          |
 | `script.<name>`, `script.get(name)`                                                | Its other scripts with rules                                                                                         |
+| `<property>`, such as `container`                                                  | A component of a package, if its code [has rules](#in-a-package)                                                     |
 | `on('triggerstart', (other) => …)`, `triggerend`, `collisionstart`, `collisionend` | Another object touches it. `other` is null for something without a Network Object, such as the ground                |
 | `destroy()`                                                                        | Removes it in all games. An object of the scene is back when the scene is loaded again                               |
 
-| Of `this.app`                                           | Meaning                                                                                                                    |
-| ------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------- |
-| `network.spawn(prefab, options)`                        | [Creates a prefab](#spawning) in all games                                                                                 |
-| `network.players`                                       | A `Map` of all players by their ids: `{ id, name, data }`                                                                  |
-| `network.findScripts(name)`                             | All scripts with rules that have this name, as a list                                                                      |
-| `network.findByName(name)`, `network.find(id)`          | An entity with a Network Object, or null                                                                                   |
-| `network.nextSpawnPoint()`                              | Takes turns between the objects of the scene with the tag `spawn-point`                                                    |
-| `network.tell(player, name, args)`                      | Calls `app.network.on('rpc:<name>', (args) => …)` in the game of one player, for what is not about an object               |
-| `network.broadcast(name, args)`                         | The same in all games                                                                                                      |
-| `network.kick(player, reason)`                          | Removes a player                                                                                                           |
-| `network.time`                                          | Seconds since the rules started                                                                                            |
-| `physics.raycast(origin, direction, distance, exclude)` | As in games, see `physics`: `{ entity, distance, point, normal }` or null. `entity` is null for what has no Network Object |
-| `on`, `once`, `off`, `fire`                             | Events between rules. Games do not hear them                                                                               |
+| Of `this.app`                                           | Meaning                                                                                                                                              |
+| ------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `network.spawn(prefab, options)`                        | [Creates a prefab](#spawning) in all games                                                                                                           |
+| `network.players`                                       | A `Map` of all players by their ids: `{ id, name, data }`                                                                                            |
+| `network.findScripts(name)`                             | All scripts with rules that have this name, as a list                                                                                                |
+| `network.findByName(name)`, `network.find(id)`          | An entity with a Network Object, or null                                                                                                             |
+| `network.nextSpawnPoint()`                              | Takes turns between the objects of the scene with the tag `spawn-point`                                                                              |
+| `network.tell(player, name, args)`                      | Calls `app.network.on('rpc:<name>', (args) => …)` in the game of one player, for what is not about an object. `args` is one of the [values](#values) |
+| `network.broadcast(name, args)`                         | The same in all games                                                                                                                                |
+| `network.kick(player, reason)`                          | Removes a player                                                                                                                                     |
+| `network.time`                                          | Seconds since the rules started                                                                                                                      |
+| `physics.raycast(origin, direction, distance, exclude)` | As in games, see `physics`: `{ entity, distance, point, normal }` or null. `entity` is null for what has no Network Object                           |
+| `on`, `once`, `off`, `fire`                             | Events between rules. Games do not hear them                                                                                                         |
 
 `setTimeout`, `setInterval`, `async` functions, `console.log`, `performance.now()` and other modules of the project work too, as long as
 those do not need a browser. `new Vec3()`, `Quat`, `math` and the like of `playcanvas` are there.
@@ -191,7 +193,7 @@ Rules have the attributes of the script, with the values of the scene or prefab.
 - **Entity** with any other object, such as an empty one that marks a place: its `name` and where it is (`getPosition()`,
   `getRotation()`, `forward`…), but nothing else. It moves with the networked object that it is in.
 - **Entity** with a prefab: for `network.spawn`.
-- **Asset**: only its `file` and `name`.
+- **Asset**: only its `name`, which is its path below `public/` as in games.
 
 ### Spawning
 
@@ -210,12 +212,12 @@ shoot() {
 }
 ```
 
-| Option                 | Default    | Meaning                                                                                            |
-| ---------------------- | ---------- | -------------------------------------------------------------------------------------------------- |
-| `position`, `rotation` | The origin | A `Vec3` and a `Quat`. Without a rotation it has that of the prefab                                |
-| `at`                   | —          | An entity to put it at instead                                                                     |
-| `owner`                | `null`     | The player that it belongs to. It is destroyed when that player leaves                             |
-| `scripts`              | `{}`       | Values for fields of its scripts, by the names of the scripts. They are there before `serverStart` |
+| Option                 | Default    | Meaning                                                                                                                                                        |
+| ---------------------- | ---------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `position`, `rotation` | The origin | A `Vec3` and a `Quat`. Without a rotation it has that of the prefab                                                                                            |
+| `at`                   | —          | An entity to put it at instead                                                                                                                                 |
+| `owner`                | `null`     | The player that it belongs to. It is destroyed when that player leaves                                                                                         |
+| `scripts`              | `{}`       | Values for fields of its scripts, by the names of the scripts. They are there before `serverStart`. For components of packages, by their types: `'doors:door'` |
 
 The first parameter can also be a path such as `'prefabs/Bullet.prefab.json'`. The prefab needs a Network Object on its root for games
 to see it. You can move and push the new entity at once, but its scripts start only when the function that spawned it is done. So give them
@@ -250,6 +252,79 @@ should play without a server. **Build Game** and `npm run build` then leave out 
 - Play and `npm run dev` always have the rules.
 - It needs the permission of this package to run programs, which you gave with **Allow in Editor**. Without it, the build has the rules, and a warning says that the
   package did not prepare anything.
+
+## In a package
+
+A [package of Easel](https://github.com/IgnasRazanskas/easel-editor/blob/master/docs/packages.md) can bring rules too. It only has to name
+`easel-net` in `easel.dependencies` of its `package.json`. It needs no code that extends Easel, no Rust, and nobody has to allow anything. There are two ways:
+
+- **Scripts** in its `scripts/` folder work as in a game. Their names count for the whole game, so put that of the package in front: `doorsLever`.
+- **Components** of the package keep their names apart by themselves, as their type has the package in it: `doors:door`. The class that is
+  behind one extends `NetworkScript` and says what it belongs to with `static component`.
+
+```json
+{
+  "type": "doors:door",
+  "title": "Door",
+  "property": "door",
+  "fields": [{ "name": "code", "type": "string", "description": "What opens it" }]
+}
+```
+
+```ts
+// game/door.ts of the package doors. The file above is components/door.json
+import { NetworkScript, type ComponentArguments } from 'easel-net';
+import about from '../components/door.json';
+
+export class Door extends NetworkScript {
+  static component = about;
+
+  /** @synced */
+  isOpen = false;
+
+  private readonly code: string;
+
+  constructor(args: ComponentArguments<{ code: string }>) {
+    super(args);
+    this.code = args.data.code;
+  }
+
+  /** @server */
+  enter(code: string) {
+    if (code === this.code) this.isOpen = true;
+  }
+
+  isOpenChanged(isOpen: boolean) {
+    this.fire('change', isOpen);
+  }
+}
+```
+
+```ts
+// game/index.ts, which Easel runs when the game starts
+import type { AppBase, Entity } from 'playcanvas';
+import { Door } from './door';
+
+export function setup(app: AppBase, game: any) {
+  game.addComponent('doors:door', {
+    add: (entity: Entity, data: { code: string }) => new Door({ app, entity, data }),
+    // Rules know what the scene file says, so a change in the Inspector counts from the next Play on.
+    update: () => undefined,
+  });
+}
+```
+
+Scripts of the game then use `entity.door.enter('1234')`, and rules `door.door.isOpen`. The same class runs in games and as rules, like a script. What is
+different:
+
+- The constructor gets the fields of the component as `data`: all of them, with defaults, in games and for the rules. In games an `asset` is an `Asset`. Rules
+  only know its `name`, its path. When a rule spawns a prefab, `data` also has the values that it gave: `spawn(prefab, { scripts: { 'doors:door': { code: '7' } } })`.
+- `initialize`, `postInitialize`, `update`, `postUpdate`, `fixedUpdate` and `predictedUpdate` do not run. `<field>Changed` runs for the first time before the scripts of
+  the scene or prefab start.
+- The class is at the top level of a file in `game/` and exported there. In `index.js` or `scripts/`, Easel would offer it as a script as well.
+- The object needs a **Network Object**, also in a game that is played alone. If it is missing, the console says so.
+
+[Inventory](https://github.com/IgnasRazanskas/easel-inventory) is a complete example.
 
 ## Mistakes and limits
 

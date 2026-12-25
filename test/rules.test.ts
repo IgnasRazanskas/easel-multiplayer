@@ -3,6 +3,7 @@ import { Application, Entity, NullGraphicsDevice, Vec3 } from 'playcanvas';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { NetworkScript, type Network, type NetworkPlayer } from '../index.js';
 import { bodyOf, FakeGame, type SceneObject } from './fake-game';
+import { Bag, bagOf } from './scripts/arena';
 
 /** As Easel writes it into the classes of scripts. */
 const tag =
@@ -233,6 +234,74 @@ it('spawns prefabs with an owner and values, and says when things begin and end'
   ]);
   expect(network.find(2)).toBeNull();
   expect(errors).toEqual([]);
+});
+
+it('lets the code of components have rules, and gives them values', async () => {
+  class Broken extends Bag {
+    static override component = { type: 'bags:broken', property: 'broken', fields: [] };
+    static override scriptTags = [];
+    update(): void {}
+  }
+  const add =
+    (Type: typeof Bag) =>
+    (entity: Entity, data: object): Bag =>
+      new Type({ app, entity, data: data as never });
+  const packageOf = (_: Application, own: { addComponent(type: string, hooks: object): void }) => {
+    own.addComponent('bags:bag', { add: add(Bag) });
+    own.addComponent('bags:broken', {
+      add: (entity: Entity) => new Broken({ app, entity, data: {} as never }),
+    });
+  };
+  game.start(packageOf, [Bag.component, Broken.component]);
+
+  class Giver extends NetworkScript {
+    static scriptTags = [];
+    playerJoined(player: NetworkPlayer): void {
+      const { network } = this.app;
+      const options = { owner: player, scripts: { 'bags:bag': { items: [{ name: 'torch' }] } } };
+      const bag = network.spawn('prefabs/Bag.prefab.json', options);
+      try {
+        said.push(bagOf(bag));
+      } catch (error) {
+        said.push((error as Error).message);
+      }
+      network.spawn('prefabs/Bag.prefab.json', { scripts: { 'bags:bag': { size: 1 } } });
+      network.tell(player, 'hello', { who: this.entity, at: new Vec3(1, 2, 3) });
+      said.push(network.findScripts('bags:bag').length);
+    }
+  }
+  register(Giver, 'giver');
+  prefabs['prefabs/Bag.prefab.json'] = [object('Bag', networked, { type: 'bags:bag', slots: 1 })];
+  network.on('rpc:hello', ({ who, at }: { who: Entity; at: Vec3 }) => said.push(who, at));
+  game.addScene([
+    object('Giver', networked, { type: 'script:giver' }, { type: 'bags:bag' }),
+    object('Off', networked, { type: 'bags:bag', enabled: false }),
+    object('Alone', { type: 'bags:bag' }),
+  ]);
+  frame(2);
+  await settle();
+  const giver = game.find('Giver');
+  expect(said).toEqual([
+    expect.stringMatching(/The components of “Bag” start after.*scripts: { 'bags:bag': {/),
+    ...[giver, new Vec3(1, 2, 3), 1],
+  ]);
+  const spawned = network.find(3)!; // after the two of the scene
+  expect([spawned.network!.prefab, giver.network!.prefab]).toEqual([
+    'prefabs/Bag.prefab.json',
+    null,
+  ]);
+  expect(bagOf(spawned).items).toEqual(['torch']);
+
+  bagOf(giver).put('key');
+  await settle();
+  expect([bagOf(giver).items, bagOf(giver).enabled]).toEqual([['key', null], true]);
+  expect(errors).toEqual([
+    expect.stringMatching(/^The component “bags:bag” on “Alone” has rules, .* Network Object/),
+    expect.stringMatching(/The component “bags:bag” on “Bag” has .* spawned with “size”/),
+  ]);
+  errors = [];
+  game.addScene([object('Broken', networked, { type: 'bags:broken' })]);
+  expect(errors[0]).toMatch(/^The component “bags:broken”: “update” only runs in scripts/);
 });
 
 it('lets rules use other objects, whichever is first', () => {

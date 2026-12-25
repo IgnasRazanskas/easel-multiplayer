@@ -15,8 +15,9 @@ const NOT_THERE = {
   enabled: 'It only runs while the script is switched on.',
 };
 
-/** Whether a class says how a character moves. */
-export const isMovement = (type) => typeof type?.prototype?.predictedUpdate === 'function';
+/** Whether a class says how a character moves. Only scripts can. */
+export const isMovement = (type) =>
+  typeof type?.prototype?.predictedUpdate === 'function' && !type.component;
 
 /** How many numbers a value is, or 0 for one that cannot be predicted. */
 function sizeOf(value) {
