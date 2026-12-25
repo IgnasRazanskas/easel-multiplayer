@@ -21,14 +21,37 @@ import {
   whatIsMissing,
   withIgnored,
 } from './movement-build.mjs';
+import { ON_SERVER } from './rules/names.mjs';
 
 const DOCUMENT = /\.(?:scene|prefab)\.json$/;
+const SETTINGS = 'server/server.json';
+
+/**
+ * What `npm run dev` and builds need of this package.
+ * @returns What stays out of the scripts of the game, if anything does.
+ */
+export async function prepare({ root, command, packages, log, warn }) {
+  await prepareMovement({ root, packages, log, warn });
+  if (command !== 'build' || (await canPlayAlone(root))) return undefined;
+  return { extends: 'NetworkScript', without: ['@server', ...ON_SERVER] };
+}
+
+/** Whether players have the rules too, which only the server needs otherwise. */
+async function canPlayAlone(root) {
+  const file = join(root, SETTINGS);
+  if (!existsSync(file)) return true;
+  try {
+    return JSON.parse(await readFile(file, 'utf8')).playAlone !== false;
+  } catch (error) {
+    throw new Error(`Cannot read ${SETTINGS}: ${error.message}`, { cause: error });
+  }
+}
 
 /**
  * Gives the game the WebAssembly of Predicted Movement for `npm run dev` and `npm run build`, as Play does in
  * Easel. Games without any are left alone.
  */
-export async function prepare({ root, packages, log, warn }) {
+async function prepareMovement({ root, packages, log, warn }) {
   if (!(await isNeeded(root, packages))) return;
   const file = join(root, 'public', MOVEMENT);
   const before = await readFile(file).catch(() => null);

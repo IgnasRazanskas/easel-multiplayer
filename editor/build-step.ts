@@ -82,7 +82,11 @@ export function addBuildStep(
         // So that the server can say where in the scripts a mistake is.
         await output.write('scripts.js.map', rules.map);
       }
-      const own = { ...settings, public: 'public', packages: undefined, scripts: undefined };
+      const own = {
+        ...{ ...settings, public: 'public' },
+        // The first two are next to it, and the last is only about the game.
+        ...{ packages: undefined, scripts: undefined, playAlone: undefined },
+      };
       await output.write('server.json', `${JSON.stringify(own, null, 2)}\n`);
       for (const { path } of await game.list()) {
         if (SERVER_ASSET.test(path)) await output.copy(`${game.path}/${path}`, `public/${path}`);

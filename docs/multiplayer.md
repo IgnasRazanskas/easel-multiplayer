@@ -343,6 +343,7 @@ computer. Phones that test the game and finished builds do not show it.
 | `listen`       | `"0.0.0.0:7777"`           | Address and port. `127.0.0.1:7777` only lets this computer in                                                            |
 | `maxPlayers`   | `16`                       | Further players are told "The game is full."                                                                             |
 | `lateInputs`   | `0.3`                      | Seconds that the server takes [late inputs](prediction.md#late-and-lost-inputs) of predicted characters, from 0 to 1     |
+| `playAlone`    | `true`                     | Whether a build of the game can be played [without a server](scripts.md#a-game-without-single-player)                    |
 | `packages`     | `{}`                       | Folders of packages by their names, relative to `server.json`, like `--package`: `{ "inventory": "../../inventory" }`    |
 | `sendRate`     | `20`                       | How often changes are sent, in times per second, up to 60                                                                |
 | `steamApp`     | `480`                      | The number of the game on [Steam](#steam). 480 is for tests                                                              |

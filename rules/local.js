@@ -3,7 +3,7 @@ import { showInPage } from './errors.js';
 import { nameOf } from './marks.js';
 import { isMovement } from './movement.js';
 import { Rules } from './runtime.js';
-import { connectScript, NetworkScript } from './script.js';
+import { connectScript, LEFT_OUT, NetworkScript } from './script.js';
 
 /** The player of a game that is played alone. */
 const PLAYER = 1;
@@ -50,6 +50,8 @@ export class LocalRules {
   rules = null;
   /** Whether this game is played alone and has rules. True before they start, too. */
   isActive = false;
+  /** Whether this build of the game does not have them, see `prepare.mjs`. */
+  isLeftOut = false;
   /** What scripts with rules are on, or could be seen by them. By their NetworkObjects. */
   known = new Map();
   /** @type {Map<number, Item>} By the numbers that they have for the rules. */
@@ -100,7 +102,9 @@ export class LocalRules {
             `The script “${name}” on “${entity.name}” has rules, which do not run. ${where} needs a Network Object component.`,
           );
         } else if (hasRules) {
-          this.types.set(nameOf(script.constructor), script.constructor);
+          // Easel wrote that into the class with the functions that it emptied.
+          if (script.constructor.leftOut) this.isLeftOut = true;
+          else this.types.set(nameOf(script.constructor), script.constructor);
           connectScript(script, object);
         }
         if (enabled === false) continue;
@@ -183,6 +187,9 @@ export class LocalRules {
 
   /** Starts anew, for a player with another name. What rules spawned goes away. */
   restart({ name = 'Player', data = null } = {}) {
+    if (this.isLeftOut) {
+      throw new Error(`This game cannot be played alone, because ${LEFT_OUT}.`);
+    }
     this.stop();
     this.player = { id: PLAYER, name, data };
     this.start();

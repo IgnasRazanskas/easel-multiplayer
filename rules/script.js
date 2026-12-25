@@ -2,6 +2,9 @@ import { Entity, Script } from 'playcanvas';
 import { HALF, marksOf, nameOf, newProblems, prepare } from './marks.js';
 import { hasEntities, pack, unpack } from './values.js';
 
+/** Why a game that is not connected has no rules. */
+export const LEFT_OUT = '"playAlone" in server/server.json left the rules out of this build';
+
 /**
  * A script with rules. In games it is a normal script, which shows what the rules decide. The rules run in
  * the server, or in the game of someone who plays alone: see `docs/multiplayer.md`.
@@ -22,9 +25,11 @@ class GameHalf {
     const packed = args.map((value) => pack(value, idOf));
     if (!this.object.call(`${this.name}.${name}`, packed)) {
       const why =
-        this.network.state === 'offline'
-          ? 'the rules do not know this object. Only a rule can spawn it for everyone'
-          : 'the game is not connected yet';
+        this.network.state !== 'offline'
+          ? 'the game is not connected yet'
+          : this.network.rules.isLeftOut
+            ? `${LEFT_OUT}. Connect to a server first`
+            : 'the rules do not know this object. Only a rule can spawn it for everyone';
       console.warn(`“${name}” of ${this.where} did nothing, because ${why}.`);
     }
     return undefined;

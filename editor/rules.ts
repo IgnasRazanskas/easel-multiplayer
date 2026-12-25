@@ -1,11 +1,9 @@
+import { IN_GAMES } from '../rules/names.mjs';
 import type { Easel, ScriptBundle } from './easel';
 import { CRATES, SERVER } from './server-files';
 
 /** What only games do, so the server gets it without its contents. */
-const FOR_GAMES = [
-  ...['initialize', 'postInitialize', 'update', 'postUpdate', 'fixedUpdate', 'swap'],
-  ...['*Changed', '@all', '@owner'],
-];
+const FOR_GAMES = [...IN_GAMES, '*Changed', '@all', '@owner'];
 
 /**
  * Puts the scripts of the game and its packages that have rules together for the server.

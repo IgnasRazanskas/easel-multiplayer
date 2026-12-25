@@ -1,3 +1,5 @@
+import { IN_GAMES, ON_SERVER } from './names.mjs';
+
 /** Where a script keeps which side of the game it is on. A symbol, so no field of a script is in its way. */
 export const HALF = Symbol('half');
 
@@ -8,15 +10,8 @@ const MARKS = ['synced', 'predicted', 'server', 'all', 'owner'];
 const OF_FIELDS = ['synced', 'predicted'];
 /** What runs by itself, and where. */
 const BY_THEMSELVES = new Map([
-  ...['initialize', 'postInitialize', 'update', 'postUpdate', 'fixedUpdate', 'swap'].map((name) => [
-    name,
-    'in games',
-  ]),
-  ...['serverStart', 'serverUpdate', 'serverStop', 'serverOwnerChanged'].map((name) => [
-    name,
-    'on the server',
-  ]),
-  ...['playerJoined', 'playerLeft'].map((name) => [name, 'on the server']),
+  ...IN_GAMES.map((name) => [name, 'in games']),
+  ...ON_SERVER.map((name) => [name, 'on the server']),
   ['predictedUpdate', 'in the game of the player and on the server'],
 ]);
 

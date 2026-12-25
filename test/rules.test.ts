@@ -333,6 +333,23 @@ it('says why a script has no rules', () => {
   ]);
 });
 
+it('cannot be played alone in a build without the rules', () => {
+  // As Easel leaves them out.
+  class Bench extends Chair {
+    static override scriptTags = [];
+    static leftOut = ['@server'];
+    override sit(): void {}
+  }
+  register(Bench as never, 'bench');
+  game.addScene([object('Bench', networked, { type: 'script:bench' })]);
+  frame(3);
+  expect(network.players.size).toBe(0);
+  expect(errors).toEqual([]);
+  scriptOf<Bench>(game.find('Bench'), 'bench').sit();
+  expect(errors).toEqual([expect.stringMatching(/did nothing, because "playAlone" in/)]);
+  expect(() => network.playAlone()).toThrow('cannot be played alone');
+});
+
 it('leaves the rules to a server that the game connects to', async () => {
   chairs();
   frame(3);

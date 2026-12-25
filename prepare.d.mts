@@ -1,11 +1,8 @@
-/** What Easel gives a package before `npm run dev` and `npm run build`, see docs/packages.md of Easel. */
-export interface Preparation {
-  /** The folder of the project. */
+/** Called by Easel before `npm run dev` and builds, see “Files that are made before a build” in its docs. */
+export function prepare(start: {
   root: string;
   command: 'serve' | 'build';
-  /** The packages of the project, also this one. */
   packages: readonly { name: string; folder: string }[];
   log(message: string): void;
   warn(message: string): void;
-}
-export function prepare(preparation: Preparation): Promise<void>;
+}): Promise<{ extends: string; without: string[] } | undefined>;

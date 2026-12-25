@@ -236,6 +236,21 @@ load the scene again for a game from the beginning.
   the character with an `owner`. In a game without any script with rules, everything belongs to the player offline.
 - Rules start with the second step of physics, so things can be seen for about two frames before `serverStart` moved them.
 
+### A game without single player
+
+Players of a web build can read all of its code, also the rules that decide who wins. Set `"playAlone": false` in `server/server.json` if nobody
+should play without a server. **Build Game** and `npm run build` then leave out what is in functions with `@server`, `serverStart`, `serverUpdate`,
+`serverStop`, `serverOwnerChanged`, `playerJoined` and `playerLeft`. The server still has all of it.
+
+- Such a build has no rules before it connects or after `disconnect()`, for example in a menu: a call of a rule prints a warning and does nothing, and
+  `playAlone()` throws an error. [`host()`](multiplayer.md#hosting-in-the-game) works, but then the host has the rules on their computer, in a file next to the companion.
+- What stays readable: `predictedUpdate`, fields with their first values, functions without a tag that only rules call, constants at the top of the file,
+  and all files in `src/scripts/`. Keep what is secret in a file elsewhere in `src/`, such as `src/rules/prizes.ts`, and import it for use in the functions
+  above. A build then leaves that file out too.
+- Play and `npm run dev` always have the rules.
+- It needs the permission of this package to run programs, which you gave with **Allow in Editor**. Without it, the build has the rules, and a warning says that the
+  package did not prepare anything.
+
 ## Mistakes and limits
 
 - An error in a rule stops only that function. The console says which script of which object it was, and where. The same error is
