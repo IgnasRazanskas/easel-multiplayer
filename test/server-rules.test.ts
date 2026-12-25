@@ -1,23 +1,14 @@
 // @vitest-environment node
-// The same scripts in a game that is played alone, and on a real server. It needs the ready-made server:
-// `cargo build` in ready/, or a path in EASEL_NET_SERVER. Without it, only the part alone runs.
-import { spawn, type ChildProcess } from 'node:child_process';
-import { once } from 'node:events';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
-import { Application, NullGraphicsDevice, type Entity } from 'playcanvas';
-import { build, normalizePath } from 'vite';
+// The same scripts in a game that is played alone, and on a real server.
+import { resolve } from 'node:path';
+import { type Entity } from 'playcanvas';
 import { afterAll, afterEach, beforeAll, expect, it, vi } from 'vitest';
-import type { Network } from '../index.js';
 import { buildMovement, canBuild } from './build-movement.js';
-import { FakeGame, type SceneObject } from './fake-game';
+import { type SceneObject } from './fake-game';
+import { hasServer, Playground, type Playing } from './playground';
 import { Arena, Bag, bagOf, Ball, Chair } from './scripts/arena';
 import { Runner, Runners } from './scripts/runner';
 
-const PROGRAM =
-  process.env['EASEL_NET_SERVER'] ??
-  resolve('ready/target/debug', process.platform === 'win32' ? 'game-server.exe' : 'game-server');
 const PORT = 17843;
 
 const place = (...position: number[]): SceneObject['components'][number] => ({
@@ -63,144 +54,48 @@ const RUNNER = {
   ],
 };
 
-let folder: string;
-let server: ChildProcess | null = null;
-let printed = '';
-const apps: Application[] = [];
-
-const named = (file: { objects: object[] }): string => {
-  const objects = file.objects.map((object) => ({
-    ...{ name: (object as { id: string }).id, parent: null, ...object },
-  }));
-  return JSON.stringify({ ...file, objects });
-};
-
-/** One file for the server, as Easel makes it of the scripts of a game. */
-async function bundle(): Promise<string> {
-  const entry = normalizePath(resolve('rules/server.js'));
-  const made = await build({
-    ...{ configFile: false, logLevel: 'error', publicDir: false },
-    resolve: {
-      alias: { playcanvas: resolve('node_modules/playcanvas/build/playcanvas/src/index.js') },
-    },
-    plugins: [
-      {
-        name: 'scripts',
-        enforce: 'pre',
-        // What scripts import from this package is another one on the server.
-        resolveId: (id) =>
-          id === 'scripts' ? '\0scripts' : id === '../../index.js' ? entry : null,
-        load: (id) =>
-          id === '\0scripts'
-            ? `import { start } from ${JSON.stringify(entry)};
-               import * as arena from ${JSON.stringify(resolve('test/scripts/arena.ts'))};
-               import * as runner from ${JSON.stringify(resolve('test/scripts/runner.ts'))};
-               start(Object.values({ ...arena, ...runner }));`
-            : null,
-      },
-    ],
-    build: {
-      ...{ write: false, minify: false, target: 'esnext' },
-      rolldownOptions: {
-        input: 'scripts',
-        output: { format: 'iife', codeSplitting: false },
-        treeshake: { moduleSideEffects: (id) => id === '\0scripts' },
-      },
-    },
-  });
-  return (made as unknown as { output: [{ code: string }] }).output[0].code;
-}
+let ground: Playground;
 
 beforeAll(async () => {
-  folder = mkdtempSync(join(tmpdir(), 'easel-net-rules-'));
-  const write = (path: string, text: string | Uint8Array): void => {
-    mkdirSync(dirname(join(folder, path)), { recursive: true });
-    writeFileSync(join(folder, path), text);
-  };
-  write('public/scenes/Main.scene.json', named(SCENE));
-  write('public/prefabs/Ball.prefab.json', named(PREFAB));
-  write('public/prefabs/Runner.prefab.json', named(RUNNER));
-  if (canBuild) write('public/easel-net/movement.wasm', buildMovement());
-  write('server.json', JSON.stringify({ public: 'public', listen: `127.0.0.1:${PORT}` }));
-  write('scripts.js', await bundle());
-  const read = (path: string): BodyInit =>
-    readFileSync(join(folder, 'public', path)) as unknown as BodyInit;
-  vi.stubGlobal('fetch', async (path: string) => new Response(read(path)));
+  ground = new Playground({
+    port: PORT,
+    scene: SCENE,
+    prefabs: { 'prefabs/Ball.prefab.json': PREFAB, 'prefabs/Runner.prefab.json': RUNNER },
+    prepare(app, game) {
+      for (const type of [Arena, Ball, Chair, Runner, Runners]) app.scripts.add(type);
+      app.scripts.addSchema('arena', { attributes: fields } as never);
+      app.scripts.addSchema('runner', RUNNER.scripts.runner as never);
+      const add = (entity: Entity, data: object): Bag =>
+        new Bag({ app, entity, data: data as never });
+      game.start(
+        (_, own: { addComponent: (type: string, hooks: object) => void }) =>
+          own.addComponent('bags:bag', { add }),
+        [Bag.component],
+      );
+    },
+  });
+  if (canBuild) ground.write('public/easel-net/movement.wasm', buildMovement());
+  await ground.bundle(['arena', 'runner'].map((name) => resolve(`test/scripts/${name}.ts`)));
 }, 600_000);
 
 vi.setConfig({ testTimeout: 30_000 });
 
 afterEach(async () => {
-  for (const app of apps.splice(0)) app.destroy();
-  if (server?.kill()) await once(server, 'exit');
-  server = null;
+  await ground.stop();
   vi.restoreAllMocks();
 });
-afterAll(() => {
-  vi.unstubAllGlobals();
-  rmSync(folder, { recursive: true, force: true, maxRetries: 5 });
-});
+afterAll(() => ground.remove());
 
-/** A game of one player, with the scene of the server. */
-function createGame(): { app: Application; network: Network; arena: Arena; chair: Chair } {
-  // Without a page, as the connections of one do not work in tests.
-  const canvas = { getBoundingClientRect: () => ({ width: 1, height: 1 }) } as HTMLCanvasElement;
-  const app = new Application(canvas, { graphicsDevice: new NullGraphicsDevice(canvas) });
-  apps.push(app);
-  for (const type of [Arena, Ball, Chair, Runner, Runners]) app.scripts.add(type);
-  app.scripts.addSchema('arena', { attributes: fields } as never);
-  app.scripts.addSchema('runner', RUNNER.scripts.runner as never);
-  const game = new FakeGame(app);
-  const add = (entity: Entity, data: object): Bag => new Bag({ app, entity, data: data as never });
-  game.start(
-    (_, own: { addComponent: (type: string, hooks: object) => void }) =>
-      own.addComponent('bags:bag', { add }),
-    [Bag.component],
-  );
-  game.addScene(SCENE.objects as SceneObject[], undefined, 'scenes/Main.scene.json');
+const play = (isDone: () => boolean): Promise<void> => ground.play(isDone);
+
+function createGame(): Playing & { arena: Arena; chair: Chair } {
+  const playing = ground.createGame();
   const script = <T>(name: string, type: string): T =>
-    game.find(name).script!.get(type) as unknown as T;
+    playing.game.find(name).script!.get(type) as unknown as T;
   return {
-    app,
-    network: (app as unknown as { network: Network }).network,
+    ...playing,
     ...{ arena: script<Arena>('Arena', 'arena'), chair: script<Chair>('Chair', 'chair') },
   };
-}
-
-/** Goes on with all games until something is true. */
-async function play(isDone: () => boolean): Promise<void> {
-  for (let i = 0; i < 200; i++) {
-    for (const app of apps) app.update(1 / 60);
-    if (isDone()) return;
-    await new Promise((done) => setTimeout(done, 16));
-  }
-  throw new Error(`It did not happen. The server said:\n${printed}`);
-}
-
-async function joinServer(
-  network: Network,
-  options?: object,
-  address = `ws://127.0.0.1:${PORT}`,
-): Promise<void> {
-  let result: unknown = null;
-  network.connect(address, options).then(
-    () => (result = 'joined'),
-    (error: unknown) => (result = error),
-  );
-  await play(() => result !== null);
-  expect(result).toBe('joined');
-}
-
-async function startServer(...options: string[]): Promise<void> {
-  printed = '';
-  server = spawn(PROGRAM, options, { cwd: folder, stdio: ['ignore', 'pipe', 'pipe'] });
-  for (const output of [server.stdout!, server.stderr!]) {
-    output.setEncoding('utf8').on('data', (text: string) => (printed += text));
-  }
-  await vi.waitUntil(
-    () => printed.includes('is open on port') || server!.exitCode !== null,
-    10_000,
-  );
 }
 
 /** What the rules of the arena said, with entities by their names. */
@@ -250,18 +145,18 @@ it('runs the rules in a game that is played alone', async () => {
   expect(sockets).not.toHaveBeenCalled();
 });
 
-it.skipIf(!existsSync(PROGRAM))('runs the same rules on a server', async () => {
-  await startServer();
+it.runIf(hasServer)('runs the same rules on a server', async () => {
+  await ground.startServer();
   const game = createGame();
-  await joinServer(game.network, ADA);
+  await ground.join(game, ADA);
   await followTheScript(game);
-  expect(printed).not.toContain('error');
+  expect(ground.printed).not.toContain('error');
 });
 
-it.skipIf(!existsSync(PROGRAM))('decides once for two players at the same moment', async () => {
-  await startServer();
+it.runIf(hasServer)('decides once for two players at the same moment', async () => {
+  await ground.startServer();
   const games = [createGame(), createGame()];
-  for (const { network } of games) await joinServer(network);
+  for (const game of games) await ground.join(game);
   const chairs = games.map(({ chair }) => chair);
   for (const chair of chairs) chair.sit();
   await play(() => chairs.every(({ tries }) => tries === 2));
@@ -277,42 +172,39 @@ it.skipIf(!existsSync(PROGRAM))('decides once for two players at the same moment
   games[sitter]!.network.disconnect();
   const other = chairs[1 - sitter]!;
   await play(() => other.sitter === 0);
-  expect(printed).toContain('The script “chair” on “Chair” has an error: Error: Failed 3');
-  expect(printed).toContain('did nothing: it takes (count?: number)');
-  expect(printed).toContain('did nothing: “Chair” has no such rule');
+  expect(ground.printed).toContain('The script “chair” on “Chair” has an error: Error: Failed 3');
+  expect(ground.printed).toContain('did nothing: it takes (count?: number)');
+  expect(ground.printed).toContain('did nothing: “Chair” has no such rule');
 });
 
-it.skipIf(!existsSync(PROGRAM))(
-  'lets a player host next to the server, with the same rules',
-  async () => {
-    await startServer('--with-companion', '--port', String(PORT + 1));
-    const [host, guest, other] = [createGame(), createGame(), createGame()];
-    for (const { network } of [host, guest]) network.companion = `ws://127.0.0.1:${PORT + 1}`;
-    await joinServer(other.network);
+it.runIf(hasServer)('lets a player host next to the server, with the same rules', async () => {
+  await ground.startServer('--with-companion', '--port', String(PORT + 1));
+  const [host, guest, other] = [createGame(), createGame(), createGame()];
+  for (const { network } of [host, guest]) network.companion = `ws://127.0.0.1:${PORT + 1}`;
+  await ground.join(other);
 
-    const ask = async (options: object): Promise<unknown> => {
-      let answer: unknown = null;
-      host.network.host(options).then(
-        (hosted) => (answer = hosted.address),
-        (error: Error) => (answer = error.message),
-      );
-      await play(() => answer !== null);
-      return answer;
-    };
-    expect(await ask({ relay: 'steam' })).toContain('Set "steamApp" in server/server.json');
-    // The server has the port that others on the network would use.
-    const address = await ask({ ...ADA, lan: true });
-    expect(address).toMatch(/^ws:/);
-    await joinServer(guest.network, {}, address as string);
-    await play(() => host.network.players.size === 2);
-    expect(host.network.isHost).toBe(true);
+  const ask = async (options: object): Promise<unknown> => {
+    let answer: unknown = null;
+    host.network.host(options).then(
+      (hosted) => (answer = hosted.address),
+      (error: Error) => (answer = error.message),
+    );
+    await play(() => answer !== null);
+    return answer;
+  };
+  expect(await ask({ relay: 'steam' })).toContain('Set "steamApp" in server/server.json');
+  // The server has the port that others on the network would use.
+  const address = await ask({ ...ADA, lan: true });
+  expect(address).toMatch(/^ws:/);
+  await ground.join(guest, {}, address as string);
+  await play(() => host.network.players.size === 2);
+  expect(host.network.isHost).toBe(true);
 
-    guest.chair.sit();
-    await play(() => host.chair.sitter !== 0);
-    expect(host.chair.sitter).toBe(guest.network.playerId);
-    expect([other.network.players.size, other.chair.sitter]).toEqual([1, 0]);
-  },
-);
+  guest.chair.sit();
+  await play(() => host.chair.sitter !== 0);
+  expect(host.chair.sitter).toBe(guest.network.playerId);
+  expect([other.network.players.size, other.chair.sitter]).toEqual([1, 0]);
+});
 
 /** The game moves its character at once, with the same steps as the rules. */
 async function run({ app, network }: ReturnType<typeof createGame>): Promise<number[]> {
@@ -352,12 +244,12 @@ it.runIf(canBuild)('moves a character with a script in a game that is played alo
   expect(errors).not.toHaveBeenCalled();
 });
 
-it.runIf(canBuild && existsSync(PROGRAM))('moves it like the server does', async () => {
+it.runIf(canBuild && hasServer)('moves it like the server does', async () => {
   const errors = vi.spyOn(console, 'error');
-  await startServer();
+  await ground.startServer();
   const game = createGame();
-  await joinServer(game.network, RUNS);
+  await ground.join(game, RUNS);
   expect(await run(game)).toEqual([]);
   expect(errors).not.toHaveBeenCalled();
-  expect(printed).not.toContain('error');
+  expect(ground.printed).not.toContain('error');
 });
