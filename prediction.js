@@ -145,7 +145,8 @@ export class Prediction {
   /** @param source Its `scene` id or the path of its `prefab`. */
   addLocal(object, source) {
     const path = source.scene && this.localScene;
-    this.local.set(object, { ...source, object, path });
+    // Lifts and doors move around where they began, also after a game with a server left them elsewhere.
+    this.local.set(object, { ...source, object, path, start: object.pose() });
   }
 
   removeLocal(object) {
@@ -322,9 +323,9 @@ export class Prediction {
     }
   }
 
-  describe(id, { object, scene, prefab }) {
+  describe(id, { object, scene, prefab, start }) {
     const { authority, vars } = object;
-    return { id, owner: 0, authority, scene, prefab, vars, ...object.pose() };
+    return { id, owner: 0, authority, scene, prefab, vars, ...start };
   }
 
   predict(id, item, time) {

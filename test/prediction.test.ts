@@ -240,7 +240,13 @@ it.runIf(canBuild)('moves characters without a server, until the game joins one'
 
   entity.destroy();
   const second = await spawn();
+  const ask = vi.spyOn(MovementCode.prototype, 'ask');
+  second.setPosition(5, 1, 5);
   await until(() => second.network!.isPredicted);
+  // Lifts go by where they began, and characters by where they are.
+  const spawned = ask.mock.calls.find(([{ t }]) => t === 'spawn')![0];
+  expect(spawned).toMatchObject({ object: { position: [0, 1, 0] } });
+  expect(second.getPosition().x).toBeCloseTo(5, 1);
   void network.connect('ws://test').catch(() => undefined);
   expect(second.network!.isPredicted).toBe(false);
   expect(errors).not.toHaveBeenCalled();
