@@ -27,6 +27,8 @@ const STOPPED: GameServerState = { status: 'stopped', step: null, port: null, pr
 const STEPS: Record<ServerKind, string> = { ready: 'starting…', rust: 'being built…' };
 /** Lets games in Play host too. */
 const HOSTING = '--with-companion';
+/** What the library of Steam prints where errors go, each time that it starts. */
+const STEAM_STARTS = /^(?:SteamInternal_SetMinidumpSteamID:|Setting breakpad minidump AppID).*$/gm;
 
 type Parts = Pick<Easel, 'files' | 'package' | 'packages' | 'programs' | 'storage'>;
 
@@ -205,7 +207,9 @@ export class GameServer {
     this.program = program;
     const show = (text: string, isError: boolean, isRunning: boolean): void => {
       // Until it runs, Rust says what it does where others say what is wrong.
-      const isWrong = isError && (isRunning || this.kind === 'ready');
+      const rest = text.replace(STEAM_STARTS, '');
+      const isFine = !isError || (rest !== text && rest.trim() === '');
+      const isWrong = !isFine && (isRunning || this.kind === 'ready');
       this.output.write(text, isWrong);
       if (isWrong) this.errors.add(text);
     };

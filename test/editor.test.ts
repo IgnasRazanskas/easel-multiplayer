@@ -108,6 +108,9 @@ it('tells everywhere what is wrong in a rule, and the AI all that the server pri
   await click('server');
   const error = 'The script “chair” on “Chair” has an error: Error: x';
   const place = '\n    at Chair.sit (src/scripts/chair.ts:3:5)';
+  // Its library says that each time it starts.
+  const steam = 'SteamInternal_SetMinidumpSteamID:  Caching Steam ID:  1 [API loaded no]\n';
+  latest().print(steam, true);
   latest().print('x is open on port 1\n');
   // Rust writes a line in pieces.
   latest().print(error, true);
@@ -115,7 +118,7 @@ it('tells everywhere what is wrong in a rule, and the AI all that the server pri
   await vi.waitFor(() => expect(fake.console.problem).toBe(error + place));
   expect(fake.console.errors).toBe(`${error}${place}\n`);
   expect(fake.console.status).toBe('running on port 1');
-  expect(read()).toContain(`running on port 1.\nx is open on port 1\n${error}`);
+  expect(read()).toContain(`running on port 1.\n${steam}x is open on port 1\n${error}`);
 
   // It goes on, so the same error again is no news.
   fake.console.problem = null;
