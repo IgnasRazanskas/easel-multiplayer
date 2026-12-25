@@ -37,7 +37,10 @@ impl Scripts for Heard {
 
     fn despawned(&mut self, _: &mut World, id: ObjectId, last: Pose) {
         let [x, y, z] = last.position;
-        self.write(format!("despawned {id} at {x} {y} {z} in size {}", last.scale[0]));
+        self.write(format!(
+            "despawned {id} at {x} {y} {z} in size {}",
+            last.scale[0]
+        ));
     }
 
     fn touched(&mut self, _: &mut World, id: ObjectId, other: ObjectId, touch: Contact) {
@@ -82,7 +85,7 @@ fn game() -> (Simulation, Arc<Mutex<Vec<String>>>) {
     let heard = Arc::new(Mutex::new(Vec::new()));
     let mut code = Code::new(|| Nothing, Packages::new("{}"));
     let given = heard.clone();
-    code.set_scripts(move || Box::new(Heard(given.clone())));
+    code.set_scripts(move |_| Ok(Some(Box::new(Heard(given.clone())))));
     let files = [(SCENE, scene), (PREFAB, prefab)];
     let files = files.map(|(path, json)| (path.to_string(), json.to_string().into_bytes()));
     let mut game = Simulation::with_files(&Config::default(), &code, files).unwrap();
@@ -115,7 +118,8 @@ fn tells_scripts_about_objects_and_players() {
     assert!(told.contains(&"spawned Bag []".to_string()), "{told:?}");
     assert!(told.contains(&format!("{chair} touches {bag}")), "{told:?}");
 
-    game.world_mut().teleport(bag, [9.0, 1.0, 2.0], [0.0, 0.0, 0.0, 1.0]);
+    game.world_mut()
+        .teleport(bag, [9.0, 1.0, 2.0], [0.0, 0.0, 0.0, 1.0]);
     game.world_mut().set_scale(bag, [3.0; 3]);
     game.world_mut().despawn(bag);
     game.tick();

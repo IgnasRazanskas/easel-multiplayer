@@ -1,9 +1,10 @@
+use crate::config::Config;
 use crate::movement::Movements;
 use crate::packages::Packages;
 use crate::scene::Pose;
 use crate::scope::Scope;
 use crate::world::World;
-use easel_net::{ObjectId, PlayerId, Value};
+use easel_net::{ObjectId, PlayerId, Result, Value};
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -19,7 +20,12 @@ pub trait Game {
     /// Says whether someone may join. The error is shown to them.
     ///
     /// * `data` - What their game gave `network.connect`, such as a password.
-    fn accept(&mut self, world: &World, name: &str, data: &Value) -> Result<(), String> {
+    fn accept(
+        &mut self,
+        world: &World,
+        name: &str,
+        data: &Value,
+    ) -> std::result::Result<(), String> {
         Ok(())
     }
 
@@ -170,6 +176,7 @@ pub struct Contact {
 }
 
 pub(crate) type Make<T> = Arc<dyn Fn() -> Box<T> + Send + Sync>;
+type MakeScripts = dyn Fn(&Config) -> Result<Option<Box<dyn Scripts>>> + Send + Sync;
 
 /// Makes the code of a game and its packages, for each server that runs them.
 #[derive(Clone)]
@@ -178,7 +185,7 @@ pub struct Code {
     pub(crate) behaviours: HashMap<String, Make<dyn Behaviour>>,
     pub(crate) packages: Packages,
     pub(crate) movements: Movements,
-    pub(crate) scripts: Option<Make<dyn Scripts>>,
+    pub(crate) scripts: Option<Arc<MakeScripts>>,
 }
 
 impl Code {
@@ -214,8 +221,11 @@ impl Code {
         self.movements = movements;
     }
 
-    /// Runs scripts with this. Every game gets a new one.
-    pub fn set_scripts(&mut self, make: impl Fn() -> Box<dyn Scripts> + Send + Sync + 'static) {
+    /// Runs scripts with what this gives. Every game gets a new one, or none if it has no scripts with rules.
+    pub fn set_scripts(
+        &mut self,
+        make: impl Fn(&Config) -> Result<Option<Box<dyn Scripts>>> + Send + Sync + 'static,
+    ) {
         self.scripts = Some(Arc::new(make));
     }
 

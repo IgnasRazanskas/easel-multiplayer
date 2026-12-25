@@ -240,6 +240,9 @@ load the scene again for a game from the beginning.
 
 - An error in a rule stops only that function. The console says which script of which object it was, and where. The same error is
   printed once in five seconds, with how often it happened.
+- On a server, a rule that runs for longer than a second is stopped, for example one with an endless loop, and so is one that needs more
+  memory than the 256 MB that all rules have. Its script does not run again until the server starts anew, and the rest of the game goes on. A step has
+  only 1/60 of a second, so everything slower than a few milliseconds makes the game stutter for everyone.
 - The component of the script and the Network Object belong on the same object. In a prefab that is its root: on a child, the rules do not run, and the
   console says so. Scripts that code adds with `entity.script.create` have no rules.
 - `this.entity` of rules has no `parent`, `children`, `findByName` or `tags`. Name other objects in attributes.

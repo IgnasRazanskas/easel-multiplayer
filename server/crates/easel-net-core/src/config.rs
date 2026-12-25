@@ -13,6 +13,8 @@ pub struct Config {
     /// The folders of packages that the project links, by their names, also relative to `server.json`.
     /// Scenes can use prefabs and meshes in them. A finished build has those files itself.
     pub packages: BTreeMap<String, PathBuf>,
+    /// What Easel made of the scripts that have rules, also relative to `server.json`.
+    pub scripts: PathBuf,
     /// The scene to run, below that folder.
     pub scene: String,
     /// The prefab that every player gets, below that folder.
@@ -32,6 +34,7 @@ impl Default for Config {
         Self {
             public: PathBuf::from("../public"),
             packages: BTreeMap::new(),
+            scripts: PathBuf::from("scripts.js"),
             scene: "scenes/Main.scene.json".to_string(),
             player_prefab: None,
             listen: "0.0.0.0:7777".to_string(),
@@ -50,6 +53,7 @@ impl Config {
             .map_err(|error| format!("{} is not valid: {error}", path.display()))?;
         if let Some(folder) = path.parent() {
             config.public = folder.join(&config.public);
+            config.scripts = folder.join(&config.scripts);
             for package in config.packages.values_mut() {
                 *package = folder.join(&*package);
             }

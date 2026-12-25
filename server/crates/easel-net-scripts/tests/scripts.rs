@@ -1,0 +1,195 @@
+//! What the engine gives scripts of the world. The runtime that the scripts of a game get is JavaScript, in
+//! `rules/` of the package, and tested there.
+
+use easel_net::{ClientMessage, PlayerInfo, RpcTarget, ServerMessage};
+use easel_net_core::{
+    json, Audience, Code, Config, Game, ObjectId, Packages, Simulation, Spawn, Value,
+};
+use easel_net_scripts::GameScripts;
+
+struct Nothing;
+impl Game for Nothing {}
+
+/// Says with variables of the chair what it hears. The chair is the first object.
+const RULES: &str = "
+    const said = [];
+    const say = (...values) => said.push(values);
+    const read = (count, start = 0) => [...host.numbers].slice(start, start + count);
+    let given = null;
+    globalThis.rules = {
+        names: () => '[\"chair\"]',
+        start() {
+            const about = JSON.parse(host.describe(1));
+            say(JSON.parse(host.objects()), about.name, about.scene, about.scripts[0].name);
+            say(host.sceneObject(1, 'chair'), JSON.parse(host.place(1, 'exit')).position);
+            say(host.raycast(0, 5, 0, 0, -1, 0, 10, 0), read(8), host.raycast(0, 5, 0, 0, -1, 0, 10, 1));
+        },
+        spawned(id) {
+            say('spawned', id);
+            if (id !== 1 || given) return;
+            const { position } = JSON.parse(host.nextSpawnPoint());
+            given = host.spawn('prefabs/Bag.prefab.json', ...position, 0, 0, 0, 0, 0);
+            host.setScale(given, 2, 2, 2);
+            host.setVelocity(given, 0, 6, 0);
+        },
+        tick() {
+            if (!given) return;
+            host.pose(given);
+            say('is', read(10));
+            host.despawn(given);
+            given = null;
+            try { host.spawn('prefabs/None.prefab.json', 0, 0, 0, 0, 0, 0, 0, 0); }
+            catch (error) { say(error.message.includes('None.prefab.json')); }
+        },
+        despawned: (...last) => say('despawned', last),
+        ownerChanged: (...change) => say('owner', change),
+        touched() {},
+        joined(about) { say(JSON.parse(about)); say(host.setOwner(1, 9), host.setOwner(1, 1)); },
+        left: (id) => say('left', id),
+        called(id, name, args, from) {
+            say(id, name, JSON.parse(args), from, JSON.parse(host.input(1)));
+            host.send(0, 'player', from, 'heard', '[1]');
+        },
+        flush() { host.setVar(1, 'chair.said', JSON.stringify(said)); },
+    };
+";
+
+fn object(id: &str, name: &str, position: [f32; 3], more: Value) -> Value {
+    let place = json!({ "type": "transform", "position": position, "rotation": [0, 0, 0], "scale": [1, 1, 1] });
+    let mut components = vec![place];
+    components.extend(more.as_array().unwrap().iter().cloned());
+    let tags = if name == "Start" {
+        vec!["spawn-point"]
+    } else {
+        vec![]
+    };
+    json!({ "id": id, "name": name, "parent": null, "tags": tags, "components": components })
+}
+
+fn game() -> Simulation {
+    let body = json!({ "type": "rigidbody", "gravityScale": 0 });
+    let collider = json!({ "type": "collider" });
+    let network = json!({ "type": "network-object" });
+    let script = json!({ "type": "script:chair", "attributes": { "exit": "exit" } });
+    let scene = json!({ "objects": [
+        object("chair", "Chair", [0.0; 3], json!([collider, network, script])),
+        object("exit", "Exit", [1.0, 2.0, 3.0], json!([])),
+        object("start", "Start", [4.0, 0.0, 0.0], json!([])),
+    ] });
+    let prefab =
+        json!({ "objects": [object("bag", "Bag", [0.0; 3], json!([collider, body, network]))] });
+    let files = [
+        ("scenes/Main.scene.json", scene),
+        ("prefabs/Bag.prefab.json", prefab),
+    ];
+    let files = files.map(|(path, json)| (path.to_string(), json.to_string().into_bytes()));
+    let mut code = Code::new(|| Nothing, Packages::new("{}"));
+    code.set_scripts(|_| Ok(Some(Box::new(GameScripts::new(RULES, None)?))));
+    Simulation::with_files(&Config::default(), &code, files).unwrap()
+}
+
+/// What the scripts said since the last time.
+fn take(game: &mut Simulation, chair: ObjectId, seen: &mut usize) -> Vec<Value> {
+    game.send_vars();
+    let said = game.world().var(chair, "chair.said").as_array().unwrap();
+    let new = said[*seen..].to_vec();
+    *seen = said.len();
+    new
+}
+
+#[test]
+fn gives_scripts_the_world() {
+    let mut game = game();
+    let (chair, mut seen) = (game.world().scene_object("chair").unwrap(), 0);
+    let told = take(&mut game, chair, &mut seen);
+    assert_eq!(told[0], json!([[1], "Chair", "chair", "chair"]));
+    assert_eq!(told[1], json!([1, [1, 2, 3]]));
+    let hit = json!([1, 4.5, 0, 0.5, 0, 0, 1, 0]);
+    assert_eq!(told[2], json!([1, hit, 0]));
+    assert_eq!(told[3..], [json!(["spawned", 1]), json!(["spawned", 2])]);
+
+    game.tick();
+    game.tick();
+    let told = take(&mut game, chair, &mut seen);
+    let place = json!([4, 0, 0, 0, 0, 0, 1, 2, 2, 2]);
+    assert_eq!(told[0], json!(["is", place]));
+    assert_eq!(told[1], json!([true]));
+    assert_eq!(
+        told[2],
+        json!(["despawned", [2, 4, 0, 0, 0, 0, 0, 1, 2, 2, 2]])
+    );
+    let bag = game
+        .world_mut()
+        .spawn(Spawn::new("prefabs/Bag.prefab.json"));
+    assert_eq!(bag.unwrap(), 3);
+}
+
+#[test]
+fn tells_scripts_of_players_and_their_calls() {
+    let mut game = game();
+    let (chair, mut seen) = (game.world().scene_object("chair").unwrap(), 0);
+    take(&mut game, chair, &mut seen);
+    let (id, name, data) = (1, "Ada".to_string(), json!({ "color": "red" }));
+    game.add_player(PlayerInfo { id, name, data });
+    game.joined(1);
+    let told = take(&mut game, chair, &mut seen);
+    let ada = json!([{ "id": 1, "name": "Ada", "data": { "color": "red" } }]);
+    // Nobody is player 9, so it keeps its owner.
+    assert_eq!(told, [ada, json!([0, 1]), json!(["owner", [1, 1, 0]])]);
+
+    let input = json!({ "x": 1 });
+    game.receive(
+        1,
+        ClientMessage::Input {
+            id: chair,
+            seq: 1,
+            data: input,
+        },
+    );
+    game.take_messages();
+    let rpc = |name: &str| ClientMessage::Rpc {
+        id: chair,
+        name: name.into(),
+        args: json!([{ "$e": 1 }, "text"]),
+        to: RpcTarget::Server,
+    };
+    game.receive(1, rpc("chair.sit"));
+    game.receive(1, rpc("table.sit")); // no script of this game
+    let told = take(&mut game, chair, &mut seen);
+    let args = json!([{ "$e": 1 }, "text"]);
+    assert_eq!(told, [json!([1, "chair.sit", args, 1, { "x": 1 }])]);
+    let heard = |(to, message): &(Audience, ServerMessage)| {
+        matches!(message, ServerMessage::Rpc { name, .. } if name == "heard")
+            && *to == Audience::One(1)
+    };
+    assert_eq!(
+        game.take_messages().iter().filter(|one| heard(one)).count(),
+        1
+    );
+    game.leave(1);
+    let told = take(&mut game, chair, &mut seen);
+    assert_eq!(told, [json!(["left", 1]), json!(["owner", [1, 0, 1]])]);
+}
+
+#[test]
+fn says_where_a_mistake_is_in_the_files_of_the_game() {
+    // The first line is of chair.ts, and the second of the runtime.
+    let map = r#"{ "sources": ["src/scripts/chair.ts", "easel-net/rules/runtime.js"],
+        "mappings": "AAIE;ACAA", "ignoreList": [1] }"#;
+    let error = |code: &str| match GameScripts::new(code, Some(map)) {
+        Ok(_) => panic!("It works"),
+        Err(error) => error.to_string(),
+    };
+    let text = error("function sit() { missing(); }; const run = () => sit();\nrun();");
+    assert!(
+        text.contains("ReferenceError: missing is not defined"),
+        "{text}"
+    );
+    assert!(text.contains("at sit (src/scripts/chair.ts:5:3)"), "{text}");
+    assert!(!text.contains("runtime.js"), "{text}");
+    let text = error("function (");
+    assert!(
+        text.contains("SyntaxError") && text.contains("src/scripts/chair.ts:5:3"),
+        "{text}"
+    );
+}

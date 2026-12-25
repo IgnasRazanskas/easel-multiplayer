@@ -2,11 +2,12 @@ use crate::companion::{self, CompanionOptions};
 use crate::server::Server;
 use easel_net::websocket::WebSocketServer;
 use easel_net::{ClientTransport, Relay, Result, ServerTransport};
-use easel_net_core::{Behaviour, Code, Config, Game, Packages};
+use easel_net_core::{Behaviour, Code, Config, Game, Packages, Scripts};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::{Arc, Mutex};
+use std::thread;
 
 const HELP: &str = "\
 Runs the game for many players.
@@ -18,6 +19,7 @@ Options:
   --config <file>        The settings. Default: server.json here or next to this program
   --public <folder>      The folder with scenes and prefabs
   --scene <path>         The scene, below that folder
+  --scripts <file>       What Easel made of the scripts that have rules
   --package <name>=<folder>
                          Where a package that scenes use prefabs or meshes of is
   --max-players <count>
@@ -28,6 +30,9 @@ Options of companion:
   --port <port>          Default: 7770
   --allow-origin <url>   Let the page at this address host too, such as https://example.com
   --exit-with-parent     End when the program that started this one ends";
+
+/// Bytes for what the functions of a server keep while they call each other.
+const STACK: usize = 8 * 1024 * 1024;
 
 /// The program of a server: the code of the game, and the command line.
 #[derive(Clone)]
@@ -64,6 +69,7 @@ struct Arguments {
     config: Option<PathBuf>,
     public: Option<PathBuf>,
     scene: Option<String>,
+    scripts: Option<PathBuf>,
     packages: Vec<(String, PathBuf)>,
     max_players: Option<usize>,
     listen: Option<String>,
@@ -100,12 +106,12 @@ impl App {
         self
     }
 
-    /// Runs the scripts of the game that have rules.
+    /// Runs the scripts of the game that have rules: `.scripts(easel_net_scripts::loader())`.
     ///
     /// * `make` - Makes what runs them. Every server gets a new one.
     pub fn scripts(
         mut self,
-        make: impl Fn() -> Box<dyn easel_net_core::Scripts> + Send + Sync + 'static,
+        make: impl Fn(&Config) -> Result<Option<Box<dyn Scripts>>> + Send + Sync + 'static,
     ) -> Self {
         self.code.set_scripts(make);
         self
@@ -159,9 +165,18 @@ impl App {
 
     /// Does what the command line says. Return it from `main`.
     pub fn run(self) -> ExitCode {
-        match self.start(std::env::args().skip(1)) {
-            Ok(()) => ExitCode::SUCCESS,
-            Err(error) => {
+        // The first thread has a small stack on some systems, and scripts need more.
+        let server = thread::Builder::new().stack_size(STACK);
+        let server = server.spawn(move || {
+            let result = self.start(std::env::args().skip(1));
+            result.map_err(|error| error.to_string())
+        });
+        let result = server.map(|server| server.join());
+        match result.map_err(|error| error.to_string()) {
+            Ok(Ok(Ok(()))) => ExitCode::SUCCESS,
+            // It said why itself.
+            Ok(Err(_)) => ExitCode::FAILURE,
+            Ok(Ok(Err(error))) | Err(error) => {
                 eprintln!("{error}");
                 ExitCode::FAILURE
             }
@@ -212,6 +227,7 @@ fn parse(mut arguments: impl Iterator<Item = String>) -> Result<Arguments> {
             "--config" => parsed.config = Some(value()?.into()),
             "--public" => parsed.public = Some(value()?.into()),
             "--scene" => parsed.scene = Some(value()?),
+            "--scripts" => parsed.scripts = Some(value()?.into()),
             "--package" => {
                 let text = value()?;
                 let (name, folder) = text
@@ -248,6 +264,9 @@ fn load_config(arguments: &Arguments) -> Result<Config> {
     }
     if let Some(scene) = &arguments.scene {
         config.scene = scene.clone();
+    }
+    if let Some(scripts) = &arguments.scripts {
+        config.scripts = scripts.clone();
     }
     config.packages.extend(arguments.packages.iter().cloned());
     if let Some(count) = arguments.max_players {

@@ -1,0 +1,17 @@
+[package]
+name = "easel-net-scripts"
+description = "Runs the scripts of a game that have rules, on the server."
+version = "1.0.0"
+edition = "2021"
+license = "MIT"
+publish = false
+
+[dependencies]
+easel-net-core = { path = "../easel-net-core", version = "1.0" }
+serde = { version = "1.0.183", features = ["derive"] }
+serde_json = "1"
+# The JavaScript engine of Chrome and Node. It comes compiled, so nothing of it is built here.
+v8 = "=158.1.0"
+
+[dev-dependencies]
+easel-net = { path = "../easel-net", version = "1.0" }

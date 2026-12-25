@@ -345,7 +345,7 @@ In `server/`:
 server finds the prefabs and meshes in its `assets/`, such as `__packages/inventory/assets/Item.prefab.json`. Do that too if you start the server
 yourself and the scene uses such files. A finished build has them itself.
 
-Other options are `--config <file>`, `--public <folder>`, `--scene <path>`, `--max-players <count>`,
+Other options are `--config <file>`, `--public <folder>`, `--scene <path>`, `--scripts <file>`, `--max-players <count>`,
 `--listen <address>` and `--relay <name>` ([Steam](#steam)). They come before what `server.json` says:
 
 ```json
@@ -359,16 +359,17 @@ Other options are `--config <file>`, `--public <folder>`, `--scene <path>`, `--m
 }
 ```
 
-| Field          | Default                    | Meaning                                                                                                               |
-| -------------- | -------------------------- | --------------------------------------------------------------------------------------------------------------------- |
-| `public`       | `"../public"`              | Folder with scenes and prefabs, relative to `server.json`. A finished build works too                                 |
-| `scene`        | `"scenes/Main.scene.json"` | The scene to run, below that folder                                                                                   |
-| `playerPrefab` | `null`                     | What every player gets when they join, below that folder. `null` for nothing                                          |
-| `listen`       | `"0.0.0.0:7777"`           | Address and port. `127.0.0.1:7777` only lets this computer in                                                         |
-| `maxPlayers`   | `16`                       | Further players are told "The game is full."                                                                          |
-| `lateInputs`   | `0.3`                      | Seconds that the server takes [late inputs](prediction.md#late-and-lost-inputs) of predicted characters, from 0 to 1  |
-| `packages`     | `{}`                       | Folders of packages by their names, relative to `server.json`, like `--package`: `{ "inventory": "../../inventory" }` |
-| `sendRate`     | `20`                       | How often changes are sent, in times per second, up to 60                                                             |
+| Field          | Default                    | Meaning                                                                                                                  |
+| -------------- | -------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
+| `public`       | `"../public"`              | Folder with scenes and prefabs, relative to `server.json`. A finished build works too                                    |
+| `scripts`      | `"scripts.js"`             | What Easel made of the [scripts with rules](scripts.md), relative to `server.json`. Without that file, nothing runs them |
+| `scene`        | `"scenes/Main.scene.json"` | The scene to run, below that folder                                                                                      |
+| `playerPrefab` | `null`                     | What every player gets when they join, below that folder. `null` for nothing                                             |
+| `listen`       | `"0.0.0.0:7777"`           | Address and port. `127.0.0.1:7777` only lets this computer in                                                            |
+| `maxPlayers`   | `16`                       | Further players are told "The game is full."                                                                             |
+| `lateInputs`   | `0.3`                      | Seconds that the server takes [late inputs](prediction.md#late-and-lost-inputs) of predicted characters, from 0 to 1     |
+| `packages`     | `{}`                       | Folders of packages by their names, relative to `server.json`, like `--package`: `{ "inventory": "../../inventory" }`    |
+| `sendRate`     | `20`                       | How often changes are sent, in times per second, up to 60                                                                |
 
 Other fields are an error. `server.json` is looked for in the current folder, then next to the program.
 

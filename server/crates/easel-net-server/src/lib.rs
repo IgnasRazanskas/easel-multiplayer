@@ -33,7 +33,7 @@ pub use easel_net::{transport, Relay, ServerTransport};
 pub use easel_net_core::{
     json, math, movement, Authority, Behaviour, Component, Config, Game, Movement, Movements,
     Mover, ObjectId, Package, Packages, Path, PlayerId, PlayerInfo, Pose, RayHit, Result, Scope,
-    Settings, Spawn, System, Value, World, TICK_RATE,
+    Scripts, Settings, Spawn, System, Value, World, TICK_RATE,
 };
 pub use server::Server;
 

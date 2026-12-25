@@ -62,14 +62,16 @@ impl Simulation {
             let (package, systems) = package.start();
             Running { package, systems }
         });
+        let world = World::new(config, files, code.packages.types(), code.movements.clone())?;
+        let scripts = code.scripts.as_ref().map(|make| make(config));
         let mut simulation = Self {
             code: code.clone(),
             game: (code.game)(),
             packages: packages.collect(),
             components: BTreeMap::new(),
             behaviours: BTreeMap::new(),
-            scripts: code.scripts.as_ref().map(|make| make()),
-            world: World::new(config, files, code.packages.types(), code.movements.clone())?,
+            scripts: scripts.transpose()?.flatten(),
+            world,
         };
         simulation.with_systems(None, |system, world| system.start(world));
         simulation.with_scripts(|scripts, world| scripts.start(world));
