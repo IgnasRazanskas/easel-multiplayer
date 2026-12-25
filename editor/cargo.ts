@@ -40,7 +40,12 @@ export function findProblem(output: string): string {
 /** The last thing that a finished server said before it ended by itself. */
 export function lastWords(output: string): string {
   const lines = output.split(/\r?\n/).map((line) => line.trim());
-  return lines.findLast((line) => line && !line.startsWith('note:')) ?? 'It ended by itself.';
+  const isPlace = (line: string): boolean => /^at .*:\d+:\d+\)?$/.test(line);
+  const last = lines.findLastIndex((line) => line && !line.startsWith('note:') && !isPlace(line));
+  if (last < 0) return 'It ended by itself.';
+  // Where in the scripts an error was.
+  const [place] = lines.slice(last + 1).filter(isPlace);
+  return place === undefined ? lines[last]! : `${lines[last]} (${place})`;
 }
 
 /** What is wrong, and where in the code if Rust says so. */

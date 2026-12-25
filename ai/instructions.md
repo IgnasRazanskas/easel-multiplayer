@@ -12,5 +12,5 @@ Do not write your own WebSocket code or server.
 - Take input and move the camera only if `entity.network.isOwner`.
 - Anyone can call a function with `@server` at any time: check in it whether the caller may do that, is close enough and not too fast.
 - For players behind routers, use `host({ relay: 'steam' })` and `"steamApp"` in `server.json`.
-- `read_console` lacks what the server prints, such as errors in rules; the user sees that in the **Server Console** panel and in Play.
+- Errors in rules are in `read_console`. The tool `easel_net_read_server` has all that the server printed, such as `console.log` of rules.
 - Only **Build Game** makes the finished server; `npm run build` does not.

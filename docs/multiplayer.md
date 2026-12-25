@@ -300,8 +300,9 @@ dialog: keep it open while you work. It is closed at first. The output button ne
 as a tab, and **Add Tab ▸ Server Console** on the right-click menu of a tab opens it on that bar.
 
 It follows new output, unless you scrolled up. Select text and press `Ctrl+C` to copy it. There is
-no search or filter. In a project without a server it says how to add one. If the server ended by itself,
-the reason stands above the text, and in the **Console** of Easel.
+no search or filter. In a project without a server it says how to add one. Errors are red, and the place of a
+script in them, such as `src/scripts/chair.ts:32:31`, opens that line. The last error, or the reason why the server ended by
+itself, stands above the text and in the **Console** of Easel until the server starts again. Games in Play windows print it too.
 
 ### Server output in the Play window
 

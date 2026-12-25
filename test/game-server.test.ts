@@ -144,6 +144,10 @@ describe('without Rust code in the project', () => {
     latest().print('Cannot read scenes/A.scene.json\nnote: see the docs\n');
     latest().end(1);
     expect(server.state.problem).toBe('Cannot read scenes/A.scene.json');
+    await server.start();
+    latest().print('It cannot start: Error: x\n    at src/a.ts:3:5\n    at src/b.ts:1:1\n', true);
+    latest().end(1);
+    expect(server.state.problem).toBe('It cannot start: Error: x (at src/a.ts:3:5)');
   });
 
   it('takes the one with Steam if the settings have the number of the game', async () => {

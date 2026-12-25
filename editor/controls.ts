@@ -12,6 +12,8 @@ const NO_OUTPUT = 'The server has not printed anything yet.';
 const IS_OFF = 'server-off';
 
 export interface ServerControls {
+  /** What the server does now, and what it printed last. For the AI. */
+  describe(): string;
   /** What server the project has, as far as it is known. */
   readonly kind: ServerKind | null;
   /** Call when a server may have been added to the project, or removed from it. */
@@ -100,7 +102,7 @@ export function addServerControls(
     toggle.isHidden = show.isHidden = !kind && !isOn;
     output.inPlay = kind !== null;
     output.empty = kind || isOn ? NO_OUTPUT : NO_SERVER;
-    output.problem = problem;
+    output.problem = problem ?? server.error;
     output.status = {
       stopped: problem !== null ? `stopped: ${problem}` : isOff() ? 'turned off' : 'not running',
       starting: step,
@@ -158,6 +160,10 @@ export function addServerControls(
   // It can run already when the window was loaded again.
   server.find().catch((error: unknown) => console.error(error));
   return {
+    describe() {
+      const { printed } = server;
+      return `Server: ${kind === null ? 'none in this project' : output.status}.\n${printed || NO_OUTPUT}`;
+    },
     get kind() {
       return kind;
     },

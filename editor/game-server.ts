@@ -2,6 +2,7 @@ import { findProblem, lastWords, NEEDS_RUST, NOT_READY, PLAIN_OUTPUT } from './c
 import type { Easel, OutputConsole, Program, StartOptions } from './easel';
 import { findReadyServer, type System } from './ready-server';
 import { bundleRules, hasEngine, rulesProblem } from './rules';
+import { ServerErrors } from './server-errors';
 import { readSettings, SERVER, serverKind, type ServerKind } from './server-files';
 import type { ServerPackages } from './server-packages';
 
@@ -14,6 +15,9 @@ export interface GameServerState {
   /** Why it ended by itself. Null if it did not. */
   problem: string | null;
 }
+
+/** How much of what it printed the AI gets, in characters. */
+const MAX_TOLD = 8000;
 
 const PROGRAM = 'server';
 /** Remembers the port, as what the server printed first is gone after a while. */
@@ -29,6 +33,8 @@ type Parts = Pick<Easel, 'files' | 'package' | 'packages' | 'programs' | 'storag
 /** Runs the server of the project: the finished one with its scripts, or like `cargo run` its Rust code. */
 export class GameServer {
   state: GameServerState = STOPPED;
+  /** The last error since it started, such as that of a rule. It runs on after those. */
+  error: string | null = null;
   /** The one that runs, or that ended by itself. */
   private program: Program | null = null;
   private kind: ServerKind = 'ready';
@@ -38,6 +44,10 @@ export class GameServer {
   private work: Promise<unknown> = Promise.resolve();
   /** Called once it is not starting anymore. */
   private waiting: (() => void)[] = [];
+  private readonly errors = new ServerErrors((error) => {
+    this.error = error;
+    this.onChange(this.state);
+  });
 
   /**
    * @param packages Brings the code of packages into the project before each start.
@@ -63,6 +73,11 @@ export class GameServer {
     this.follow(program, port);
   }
 
+  /** The last of what it printed. */
+  get printed(): string {
+    return this.program ? textOf(this.program).slice(-MAX_TOLD) : '';
+  }
+
   /** Starts it, unless it runs. Rejects with a message for the user if it cannot. */
   async start(): Promise<void> {
     if (this.state.status !== 'stopped') return;
@@ -78,7 +93,7 @@ export class GameServer {
    */
   async restart(): Promise<void> {
     const turn = ++this.turn;
-    this.output.clear();
+    this.empty();
     this.change({ ...STOPPED, status: 'starting', step: 'starting…' });
     await this.next(async () => {
       await this.end();
@@ -117,7 +132,7 @@ export class GameServer {
     if (turn !== this.turn) return;
     this.kind = kind;
     storage.set(PORT, undefined);
-    this.output.clear();
+    this.empty();
     this.change({ ...STOPPED, status: 'starting', step: STEPS[kind] });
     try {
       const { notes, args } = await this.packages.sync();
@@ -168,6 +183,12 @@ export class GameServer {
     };
   }
 
+  private empty(): void {
+    this.output.clear();
+    this.errors.clear();
+    this.error = null;
+  }
+
   private note(text: string): void {
     this.output.write(`${text}\n`);
   }
@@ -182,10 +203,16 @@ export class GameServer {
   /** @param port Where it is open, if that is known already. */
   private follow(program: Program, port: number | null): void {
     this.program = program;
-    const print = (text: string): void => {
+    const show = (text: string, isError: boolean, isRunning: boolean): void => {
+      // Until it runs, Rust says what it does where others say what is wrong.
+      const isWrong = isError && (isRunning || this.kind === 'ready');
+      this.output.write(text, isWrong);
+      if (isWrong) this.errors.add(text);
+    };
+    const print = (text: string, isError: boolean): void => {
       // What one that was replaced still prints is not about the one of now.
       if (this.program !== program) return;
-      this.output.write(text);
+      show(text, isError, this.state.status === 'running');
       if (this.state.status !== 'running') this.findPort(program);
     };
     const end = (): void => {
@@ -195,8 +222,7 @@ export class GameServer {
       const problem = isStopped ? null : reason(textOf(program));
       this.change({ ...STOPPED, problem });
     };
-    // Rust says what it does where others say what is wrong, so nothing is shown as an error.
-    for (const { text } of program.output) this.output.write(text);
+    for (const { text, isError } of program.output) show(text, isError, port !== null);
     if (!program.isRunning) return end();
     const step = port === null ? (this.state.step ?? 'starting…') : null;
     this.change({ status: port === null ? 'starting' : 'running', step, port, problem: null });

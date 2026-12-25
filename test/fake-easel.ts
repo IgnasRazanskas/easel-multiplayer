@@ -29,9 +29,9 @@ export class FakeProgram implements Program {
 
   constructor(readonly id = 'server') {}
 
-  print(text: string): void {
-    this.output.push({ text, isError: false });
-    for (const listener of this.printed) listener(text, false);
+  print(text: string, isError = false): void {
+    this.output.push({ text, isError });
+    for (const listener of this.printed) listener(text, isError);
   }
   end(exitCode: number | null): void {
     if (!this.isRunning) return;
@@ -55,7 +55,8 @@ export class FakeProgram implements Program {
   });
 }
 
-type FakeConsole = OutputConsole & { text: string };
+/** With everything that it shows, and only what is shown as an error. */
+type FakeConsole = OutputConsole & { text: string; errors: string };
 
 /** The parts of Easel that the package uses, with a project in memory. */
 export class FakeEasel {
@@ -217,11 +218,15 @@ export class FakeEasel {
     },
     consoles: {
       add: (options: { empty: string }) => {
-        const added = { text: '', problem: null, status: null, inPlay: false, ...options };
+        const nothing = { text: '', errors: '', problem: null, status: null, inPlay: false };
+        const added = { ...nothing, ...options };
         this.console = Object.assign(added, {
-          write: (text: string) => void (this.console.text += text),
+          write: (text: string, isError = false) => {
+            this.console.text += text;
+            if (isError) this.console.errors += text;
+          },
           print: (line: string) => void (this.console.text += `${line}\n`),
-          clear: () => void (this.console.text = ''),
+          clear: () => void Object.assign(this.console, { text: '', errors: '' }),
           show: vi.fn(),
         }) as unknown as FakeConsole;
         return this.console;

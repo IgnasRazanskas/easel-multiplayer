@@ -98,6 +98,37 @@ it('says why the server could not start or ended, and shows what it printed', as
   expect(fake.notices).toEqual([]);
 });
 
+it('tells everywhere what is wrong in a rule, and the AI all that the server printed', async () => {
+  fake.project.set('server/server.json', '{}');
+  fake.makeReady('windows/game-server.exe', 'linux/game-server');
+  await activate(fake.easel);
+  const tool = fake.tools.find(({ name }) => name === 'read_server')!;
+  const read = () => tool.run({}, { signal: new AbortController().signal });
+  expect(read()).toBe('Server: not running.\nThe server has not printed anything yet.');
+  await click('server');
+  const error = 'The script “chair” on “Chair” has an error: Error: x';
+  const place = '\n    at Chair.sit (src/scripts/chair.ts:3:5)';
+  latest().print('x is open on port 1\n');
+  // Rust writes a line in pieces.
+  latest().print(error, true);
+  latest().print(`${place}\n`, true);
+  await vi.waitFor(() => expect(fake.console.problem).toBe(error + place));
+  expect(fake.console.errors).toBe(`${error}${place}\n`);
+  expect(fake.console.status).toBe('running on port 1');
+  expect(read()).toContain(`running on port 1.\nx is open on port 1\n${error}`);
+
+  // It goes on, so the same error again is no news.
+  fake.console.problem = null;
+  latest().print(`${error} (12 times)${place}\nCannot host: no\n`, true);
+  await vi.waitFor(() => expect(fake.console.problem).toBe('Cannot host: no'));
+  latest().print(`${error}${place}\n`, true);
+  await new Promise((done) => setTimeout(done, 80));
+  expect(fake.console.problem).toBe('Cannot host: no');
+  await click('server');
+  await click('server');
+  expect(fake.console.problem).toBeNull();
+});
+
 it('starts the server with each game, and stops it after the last one', async () => {
   const start = { message: vi.fn(), signal: new AbortController().signal };
   await activate(fake.easel);

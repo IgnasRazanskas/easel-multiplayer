@@ -58,6 +58,14 @@ export async function activate(easel: Easel): Promise<void> {
         : 'Added server/server.json, the settings of the server. Its rules go in scripts that extend NetworkScript.';
     },
   });
+  easel.ai.addTool({
+    name: 'read_server',
+    title: 'Read the Server Console',
+    description:
+      'What the multiplayer server printed since Play started it last: who joined, console.log of rules, and errors in rules with their file and line. Also after Play ended. read_console only has the errors.',
+    readOnly: true,
+    run: () => controls.describe(),
+  });
   easel.files.onChange(refresh);
   // So that their code is there to read, and in the next commit, before anyone starts the server.
   easel.packages.onChange(() => {
