@@ -73,7 +73,20 @@ enum Answer {
     },
 }
 
+/// Lets games host until the program ends.
 pub(crate) fn run(app: App, config: Config, options: CompanionOptions) -> Result<()> {
+    let listener = open(options)?;
+    accept_all(&listener, &app, &config)
+}
+
+/// Lets games host while the program does something else.
+pub(crate) fn start(app: App, config: Config, options: CompanionOptions) -> Result<()> {
+    let listener = open(options)?;
+    thread::spawn(move || accept_all(&listener, &app, &config));
+    Ok(())
+}
+
+fn open(options: CompanionOptions) -> Result<Listener> {
     if options.is_child {
         thread::spawn(|| {
             // The other end closes when the parent ends, however that happens.
@@ -84,8 +97,11 @@ pub(crate) fn run(app: App, config: Config, options: CompanionOptions) -> Result
     let origins = options.origins;
     let check = Arc::new(move |origin: Option<&str>| may_connect(origin, &origins));
     let listener = Listener::bind(&format!("127.0.0.1:{}", options.port), check)?;
-    println!("Games on this computer can host now, over port {}", listener.port());
-    accept_all(&listener, &app, &config)
+    println!(
+        "Games on this computer can host now, over port {}",
+        listener.port()
+    );
+    Ok(listener)
 }
 
 fn accept_all(listener: &Listener, app: &App, config: &Config) -> ! {
@@ -184,7 +200,9 @@ fn decode_percent(text: &str) -> String {
     let mut bytes = Vec::with_capacity(text.len());
     let mut rest = text.as_bytes();
     while let [first, others @ ..] = rest {
-        let code = others.get(..2).and_then(|code| std::str::from_utf8(code).ok());
+        let code = others
+            .get(..2)
+            .and_then(|code| std::str::from_utf8(code).ok());
         match code.and_then(|code| u8::from_str_radix(code, 16).ok()) {
             Some(byte) if *first == b'%' => {
                 bytes.push(byte);
@@ -237,7 +255,7 @@ fn host(app: &App, mut config: Config, request: Request) -> Result<(Server, Stri
     let address = format!("ws://127.0.0.1:{}", local.port());
     let mut transports: Vec<Box<dyn ServerTransport>> = vec![Box::new(local)];
     if lan {
-        transports.push(Box::new(WebSocketServer::bind(&config.listen)?));
+        transports.push(Box::new(open_to_network(&config.listen)?));
     }
     if let Some(relay) = relay {
         transports.push(app.host_over(&relay, &config)?);
@@ -245,14 +263,24 @@ fn host(app: &App, mut config: Config, request: Request) -> Result<(Server, Stri
     Ok((app.server(&config, transports)?, address))
 }
 
+/// Another server on this computer can have the port, such as that of the editor. Players get the address
+/// with the port in it, so any will do.
+fn open_to_network(address: &str) -> Result<WebSocketServer> {
+    let own = WebSocketServer::bind(address);
+    match (own, address.rsplit_once(':')) {
+        (Err(_), Some((host, _))) => WebSocketServer::bind(&format!("{host}:0")),
+        (own, _) => own,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use easel_net_core::Game;
     use easel_net::memory::{MemoryNetwork, MemoryServer};
     use easel_net::websocket::WebSocketClient;
     use easel_net::{json, ClientTransport, Relay, Value};
     use easel_net_client::{Client, Event};
+    use easel_net_core::Game;
 
     struct NoRules;
     impl Game for NoRules {}
@@ -295,7 +323,11 @@ mod tests {
     fn hosts_and_joins_over_a_relay() {
         let folder = std::env::temp_dir().join(format!("easel-companion-{}", std::process::id()));
         std::fs::create_dir_all(folder.join("scenes")).unwrap();
-        std::fs::write(folder.join("scenes/Main.scene.json"), r#"{ "objects": [] }"#).unwrap();
+        std::fs::write(
+            folder.join("scenes/Main.scene.json"),
+            r#"{ "objects": [] }"#,
+        )
+        .unwrap();
         let config = Config {
             public: folder.clone(),
             ..Config::default()

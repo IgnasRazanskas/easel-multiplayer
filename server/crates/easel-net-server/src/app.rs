@@ -25,8 +25,9 @@ Options:
   --max-players <count>
   --listen <address>     Such as 0.0.0.0:7777
   --relay <name>         Also let players join over a relay, such as steam
+  --with-companion       Let games on this computer host too, like companion
 
-Options of companion:
+Options of companion, and of a server with it:
   --port <port>          Default: 7770
   --allow-origin <url>   Let the page at this address host too, such as https://example.com
   --exit-with-parent     End when the program that started this one ends";
@@ -69,6 +70,8 @@ impl LazyRelay {
 #[derive(Debug, Default, PartialEq)]
 struct Arguments {
     is_companion: bool,
+    /// Whether to be a server and a companion at once.
+    has_companion: bool,
     is_help: bool,
     config: Option<PathBuf>,
     public: Option<PathBuf>,
@@ -211,6 +214,13 @@ impl App {
         if arguments.is_companion {
             return companion::run(self, config, arguments.companion);
         }
+        if arguments.has_companion {
+            let started = companion::start(self.clone(), config.clone(), arguments.companion);
+            // Another one may run, and the server is useful without it.
+            if let Err(error) = started {
+                println!("Games on this computer cannot host now. {error}");
+            }
+        }
         let transport = WebSocketServer::bind(&config.listen)?;
         let port = transport.port();
         let mut transports: Vec<Box<dyn ServerTransport>> = vec![Box::new(transport)];
@@ -237,6 +247,7 @@ fn parse(mut arguments: impl Iterator<Item = String>) -> Result<Arguments> {
         };
         match argument.as_str() {
             "companion" => parsed.is_companion = true,
+            "--with-companion" => parsed.has_companion = true,
             "--help" | "-h" => parsed.is_help = true,
             "--config" => parsed.config = Some(value()?.into()),
             "--public" => parsed.public = Some(value()?.into()),
@@ -316,7 +327,8 @@ mod tests {
         let parsed = parsed.unwrap();
         assert_eq!(parsed.scene.as_deref(), Some("scenes/Arena.scene.json"));
         assert_eq!(parsed.max_players, Some(4));
-        assert!(!parsed.is_companion);
+        assert!(!parsed.is_companion && !parsed.has_companion);
+        assert!(parse_all(&["--with-companion"]).unwrap().has_companion);
 
         let parsed = parse_all(&["--package", "tween=C:/My Packages/a=b"]).unwrap();
         let folder = PathBuf::from("C:/My Packages/a=b");

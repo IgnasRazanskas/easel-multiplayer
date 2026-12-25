@@ -346,7 +346,8 @@ server finds the prefabs and meshes in its `assets/`, such as `__packages/invent
 yourself and the scene uses such files. A finished build has them itself.
 
 Other options are `--config <file>`, `--public <folder>`, `--scene <path>`, `--scripts <file>`, `--max-players <count>`,
-`--listen <address>` and `--relay <name>` ([Steam](#steam)). They come before what `server.json` says:
+`--listen <address>`, `--relay <name>` ([Steam](#steam)) and `--with-companion`, which also lets games on this computer
+[host](#hosting-in-the-game). They come before what `server.json` says:
 
 ```json
 {
@@ -580,13 +581,13 @@ const { invites } = await this.app.network.host({ name: 'Ada', lan: true });
 // invites: ['ws://192.168.1.5:7777'], which others give network.connect()
 ```
 
-| Option         | Default          | Meaning                                                                            |
-| -------------- | ---------------- | ---------------------------------------------------------------------------------- |
-| `name`, `data` | As for `connect` | Who the host is                                                                    |
-| `lan`          | `false`          | Whether others can join over the network, at the `listen` address of `server.json` |
-| `relay`        | `null`           | A relay over which others can join, such as `'steam'` ([Steam](#steam))            |
-| `scene`        | `server.json`    | The scene to run                                                                   |
-| `maxPlayers`   | `server.json`    | How many can join, with the host                                                   |
+| Option         | Default          | Meaning                                                                                                                          |
+| -------------- | ---------------- | -------------------------------------------------------------------------------------------------------------------------------- |
+| `name`, `data` | As for `connect` | Who the host is                                                                                                                  |
+| `lan`          | `false`          | Whether others can join over the network, at the `listen` address of `server.json`, or on another port if something has that one |
+| `relay`        | `null`           | A relay over which others can join, such as `'steam'` ([Steam](#steam))                                                          |
+| `scene`        | `server.json`    | The scene to run                                                                                                                 |
+| `maxPlayers`   | `server.json`    | How many can join, with the host                                                                                                 |
 
 The server ends when the host disconnects or closes the game. It is the same server as a dedicated
 one, in a program of its own, so the game keeps its frame rate. `app.network.isHost` is true for the

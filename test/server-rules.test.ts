@@ -170,9 +170,13 @@ async function play(isDone: () => boolean): Promise<void> {
   throw new Error(`It did not happen. The server said:\n${printed}`);
 }
 
-async function joinServer(network: Network, options?: object): Promise<void> {
+async function joinServer(
+  network: Network,
+  options?: object,
+  address = `ws://127.0.0.1:${PORT}`,
+): Promise<void> {
   let result: unknown = null;
-  network.connect(`ws://127.0.0.1:${PORT}`, options).then(
+  network.connect(address, options).then(
     () => (result = 'joined'),
     (error: unknown) => (result = error),
   );
@@ -180,9 +184,9 @@ async function joinServer(network: Network, options?: object): Promise<void> {
   expect(result).toBe('joined');
 }
 
-async function startServer(): Promise<void> {
+async function startServer(...options: string[]): Promise<void> {
   printed = '';
-  server = spawn(PROGRAM, [], { cwd: folder, stdio: ['ignore', 'pipe', 'pipe'] });
+  server = spawn(PROGRAM, options, { cwd: folder, stdio: ['ignore', 'pipe', 'pipe'] });
   for (const output of [server.stdout!, server.stderr!]) {
     output.setEncoding('utf8').on('data', (text: string) => (printed += text));
   }
@@ -262,6 +266,38 @@ it.skipIf(!existsSync(PROGRAM))('decides once for two players at the same moment
   expect(printed).toContain('did nothing: it takes (count?: number)');
   expect(printed).toContain('did nothing: “Chair” has no such rule');
 });
+
+it.skipIf(!existsSync(PROGRAM))(
+  'lets a player host next to the server, with the same rules',
+  async () => {
+    await startServer('--with-companion', '--port', String(PORT + 1));
+    const [host, guest, other] = [createGame(), createGame(), createGame()];
+    for (const { network } of [host, guest]) network.companion = `ws://127.0.0.1:${PORT + 1}`;
+    await joinServer(other.network);
+
+    const ask = async (options: object): Promise<unknown> => {
+      let answer: unknown = null;
+      host.network.host(options).then(
+        (hosted) => (answer = hosted.address),
+        (error: Error) => (answer = error.message),
+      );
+      await play(() => answer !== null);
+      return answer;
+    };
+    expect(await ask({ relay: 'steam' })).toContain('Set "steamApp" in server/server.json');
+    // The server has the port that others on the network would use.
+    const address = await ask({ ...ADA, lan: true });
+    expect(address).toMatch(/^ws:/);
+    await joinServer(guest.network, {}, address as string);
+    await play(() => host.network.players.size === 2);
+    expect(host.network.isHost).toBe(true);
+
+    guest.chair.sit();
+    await play(() => host.chair.sitter !== 0);
+    expect(host.chair.sitter).toBe(guest.network.playerId);
+    expect([other.network.players.size, other.chair.sitter]).toEqual([1, 0]);
+  },
+);
 
 /** The game moves its character at once, with the same steps as the rules. */
 async function run({ app, network }: ReturnType<typeof createGame>): Promise<number[]> {
