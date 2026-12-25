@@ -1,0 +1,37 @@
+{
+  "name": "easel-net",
+  "displayName": "Multiplayer",
+  "description": "Lets several players share a game, with a server of its own.\nThe server is a program in Rust, which simulates the physics of the scene and spawns what everyone shares. It runs on a computer without graphics, or in the background of one player's game, also over Steam. Objects get a Network Object component, and scripts use app.network and entity.network.",
+  "version": "1.0.0",
+  "keywords": [
+    "multiplayer",
+    "network",
+    "server",
+    "online",
+    "co-op",
+    "rust",
+    "steam"
+  ],
+  "types": "index.d.ts",
+  "easel": {
+    "api": 2,
+    "uses": [
+      "programs",
+      "files",
+      "build",
+      "ai"
+    ]
+  },
+  "scripts": {
+    "test": "vitest run",
+    "typecheck": "tsc",
+    "format": "prettier --write ."
+  },
+  "devDependencies": {
+    "jsdom": "^31.3.0",
+    "playcanvas": "^2.24.4",
+    "prettier": "^3.10.3",
+    "typescript": "^6.0.3",
+    "vitest": "^5.1.2"
+  }
+}
