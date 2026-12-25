@@ -1,4 +1,5 @@
 import { beforeEach, expect, it, vi } from 'vitest';
+import instructions from '../ai/instructions.md?raw';
 import { activate } from '../editor/index';
 import { FakeEasel, type FakeProgram } from './fake-easel';
 
@@ -201,4 +202,8 @@ it('lets the AI add a server, but never replace one', async () => {
   fake.project.set(CRATE, 'old');
   expect(await run()).toContain('already');
   expect(fake.project.get(CRATE)).toBe('old');
+});
+
+it('has instructions that are short enough for Easel to give them to the AI', () => {
+  expect(instructions.length).toBeLessThanOrEqual(2000);
 });
