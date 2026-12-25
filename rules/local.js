@@ -20,6 +20,8 @@ class Item {
   waiting = null;
   /** What the game called before its rules started. */
   calls = [];
+  /** Whether scripts heard that it is there. */
+  isTold = false;
   /** For what rules move without physics: where it was in the last step, and where it is. */
   from = null;
   to = null;
@@ -174,6 +176,7 @@ export class LocalRules {
     this.added = [];
     this.events = [];
     this.time = this.alpha = 0;
+    for (const item of items) if (!item.waiting) this.tell('despawn', item);
     for (const { object } of this.known.values()) object.owner = 0;
     for (const item of items) {
       item.object.id = item.object.owner = item.id = 0;
@@ -269,6 +272,18 @@ export class LocalRules {
       if (this.objects.has(item.id)) rules.spawned(item.id);
       for (const call of item.calls.splice(0)) call(rules);
     }
+    this.events.push(...items.map((item) => () => this.tell('spawn', item)));
+  }
+
+  /** Scripts hear that an object comes and goes, as with a server. */
+  tell(event, item) {
+    const { object, entity } = item;
+    if (event === 'despawn' ? !item.isTold : !this.known.has(object)) return;
+    item.isTold = event === 'spawn';
+    tryIt(() => {
+      object.fire(event);
+      this.network.fire(event, entity);
+    });
   }
 
   enter(item, id) {
@@ -374,14 +389,6 @@ export class LocalRules {
       else if (item) action(item);
     };
     const physicsOf = (id) => objects.get(id)?.entity?.physics;
-    /** A mistake in what the game does with it is not one of the rules. */
-    const tell = (action) => {
-      try {
-        action();
-      } catch (error) {
-        console.error('What rules told the game led to an error:', error);
-      }
-    };
     return {
       numbers,
       time: () => this.time,
@@ -469,13 +476,13 @@ export class LocalRules {
         return owner;
       },
       setVar: (id, name, text) =>
-        act(id, ({ object }) => tell(() => object.applyVars({ [name]: JSON.parse(text) }))),
+        act(id, ({ object }) => tryIt(() => object.applyVars({ [name]: JSON.parse(text) }))),
       send: (id, to, player, name, text) => {
         const args = JSON.parse(text);
         if (to === 'player' && player !== PLAYER) return undefined;
-        if (id === 0) return tell(() => this.network.told(name, args, 0));
+        if (id === 0) return tryIt(() => this.network.told(name, args, 0));
         return act(id, ({ object }) => {
-          if (to !== 'owner' || object.owner === PLAYER) tell(() => object.receive(name, args, 0));
+          if (to !== 'owner' || object.owner === PLAYER) tryIt(() => object.receive(name, args, 0));
         });
       },
       input: (id) => JSON.stringify(objects.get(id)?.object.held ?? null),
@@ -568,11 +575,14 @@ export class LocalRules {
       for (const action of waiting.actions) action(real);
       rules.spawned(id);
     });
+    this.tell('spawn', real);
   }
 
   destroy(item) {
     // Another rule can have been faster.
-    if (this.known.has(item.object)) item.entity.destroy();
+    if (!this.known.has(item.object)) return;
+    this.tell('despawn', item);
+    item.entity.destroy();
   }
 }
 
@@ -583,6 +593,15 @@ const codeOf = (type, entity) =>
         (value) => value instanceof NetworkScript && nameOf(value.constructor) === type,
       )
     : undefined;
+
+/** A mistake in what the game does with something is not one of the rules. */
+function tryIt(action) {
+  try {
+    action();
+  } catch (error) {
+    console.error('What rules told the game led to an error:', error);
+  }
+}
 
 const NOWHERE = [0, 0, 0, 0, 0, 0, 1, 1, 1, 1];
 // Kept, so that showing many objects makes no garbage.

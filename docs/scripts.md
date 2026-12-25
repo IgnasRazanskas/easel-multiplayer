@@ -242,6 +242,7 @@ load the scene again for a game from the beginning.
   the character with an `owner`. In a game without any script with rules, everything belongs to the player offline.
 - Objects of the scene with the authority **Owner** belong to the player, such as the character of a game that is only for one player. On a server they
   belong to nobody until a rule gives them to someone.
+- Scripts of the game hear the events [`spawn` and `despawn`](multiplayer.md#in-scripts) here too, for objects of the scene and for what rules spawn.
 - Rules start with the second step of physics, so things can be seen for about two frames before `serverStart` moved them.
 
 ### A game without single player

@@ -239,6 +239,12 @@ it('spawns prefabs with an owner and values, and says when things begin and end'
   }
   register(Ball, 'ball');
   register(Master, 'master');
+  // As with a server: before the scripts of a prefab start, and with what its rules set.
+  for (const event of ['spawn', 'despawn']) {
+    network.on(event, ({ name, network }: Entity) =>
+      said.push([event, name, network!.isNew, network!.vars['ball.power']]),
+    );
+  }
   prefabs['prefabs/Ball.prefab.json'] = [
     object('Ball', { type: 'rigidbody', gravityScale: 0 }, networked, { type: 'script:ball' }),
   ];
@@ -247,9 +253,11 @@ it('spawns prefabs with an owner and values, and says when things begin and end'
   frame(2);
   await settle();
   expect(said).toEqual([
+    ['spawn', 'Master', false, undefined],
     ['joined', 'Ada'],
     expect.stringContaining('The scripts of “Ball” start after'),
     ['start', 5, 8],
+    ['spawn', 'Ball', true, 6],
     ['initialize', 6, true, 'Master'],
   ]);
   const ball = network.find(2)!;
@@ -263,9 +271,12 @@ it('spawns prefabs with an owner and values, and says when things begin and end'
   expect(said).toEqual([
     ['use', 'Ada'],
     ['owner', 1, 0],
+    ['despawn', 'Ball', true, 6],
     ['stop', 8],
   ]);
   expect(network.find(2)).toBeNull();
+  network.playAlone();
+  expect(said.slice(4)).toEqual([['despawn', 'Master', false, undefined]]);
   expect(errors).toEqual([]);
 });
 
