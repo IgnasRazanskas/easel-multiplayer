@@ -122,6 +122,7 @@ struct Object {
     settings: NetworkObject,
     /// Those that packages add, by their types, with all of their fields.
     components: HashMap<String, Value>,
+    scripts: Value,
     owner: PlayerId,
     /// In the world. The scale of it is only what the colliders were made with.
     pose: Pose,
@@ -363,6 +364,21 @@ impl World {
     /// it is switched off there. It stays as it was in the file, whatever happens in the game.
     pub fn component(&self, id: ObjectId, kind: &str) -> Option<&Value> {
         self.objects.get(&id)?.components.get(kind)
+    }
+
+    /// The scripts of an object that are switched on, as a list of `{ name, attributes, fields }`. `fields`
+    /// is what Easel read about the attributes, such as their types and defaults.
+    pub fn scripts(&self, id: ObjectId) -> &Value {
+        let object = self.objects.get(&id);
+        object.map_or(&NULL, |object| &object.scripts)
+    }
+
+    /// The id that it has in the scene. None for what was spawned from a prefab.
+    pub fn scene_id(&self, id: ObjectId) -> Option<&str> {
+        match &self.objects.get(&id)?.source {
+            Source::Scene(id) => Some(id),
+            Source::Prefab(_) => None,
+        }
     }
 
     pub fn behaviour(&self, id: ObjectId) -> &str {
@@ -633,6 +649,7 @@ impl World {
                     name: part.name.clone(),
                     settings,
                     components: part.components,
+                    scripts: part.scripts,
                     owner,
                     pose: part.pose,
                     scale: part.scale,

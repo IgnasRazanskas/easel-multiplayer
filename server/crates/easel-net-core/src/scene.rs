@@ -15,6 +15,9 @@ use std::collections::{HashMap, HashSet};
 pub struct SceneFile {
     #[serde(default)]
     pub settings: SceneSettings,
+    /// What Easel read about the attributes of each script, by its name.
+    #[serde(default)]
+    pub scripts: HashMap<String, Value>,
     pub objects: Vec<SceneObject>,
 }
 

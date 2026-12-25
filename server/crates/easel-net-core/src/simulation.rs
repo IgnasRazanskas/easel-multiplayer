@@ -1,4 +1,4 @@
-use crate::code::{Behaviour, Code, Component, Game, System};
+use crate::code::{Behaviour, Code, Component, Contact, Game, Scripts, System};
 use crate::config::Config;
 use crate::files::Files;
 use crate::physics::{Touch, STEP};
@@ -34,6 +34,7 @@ pub struct Simulation {
     packages: Vec<Running>,
     components: BTreeMap<ObjectId, Vec<Attached>>,
     behaviours: BTreeMap<ObjectId, Box<dyn Behaviour>>,
+    scripts: Option<Box<dyn Scripts>>,
     world: World,
 }
 
@@ -66,9 +67,11 @@ impl Simulation {
             packages: packages.collect(),
             components: BTreeMap::new(),
             behaviours: BTreeMap::new(),
+            scripts: code.scripts.as_ref().map(|make| make()),
             world: World::new(config, files, code.packages.types(), code.movements.clone())?,
         };
         simulation.with_systems(None, |system, world| system.start(world));
+        simulation.with_scripts(|scripts, world| scripts.start(world));
         simulation.game.start(&mut simulation.world);
         simulation.dispatch();
         Ok(simulation)
@@ -90,6 +93,7 @@ impl Simulation {
     /// Goes on by 1/60 of a second.
     pub fn tick(&mut self) {
         self.with_systems(None, |system, world| system.tick(world, STEP));
+        self.with_scripts(|scripts, world| scripts.tick(world, STEP));
         self.game.tick(&mut self.world, STEP);
         self.dispatch();
         let ids: Vec<ObjectId> = self.components.keys().copied().collect();
@@ -126,6 +130,7 @@ impl Simulation {
     /// Lets game code welcome a player.
     pub fn joined(&mut self, player: PlayerId) {
         self.with_systems(None, |system, world| system.joined(world, player));
+        self.with_scripts(|scripts, world| scripts.joined(world, player));
         self.game.joined(&mut self.world, player);
         self.dispatch();
     }
@@ -133,6 +138,7 @@ impl Simulation {
     /// Takes away a player with what is theirs.
     pub fn leave(&mut self, player: PlayerId) {
         self.with_systems(None, |system, world| system.left(world, player));
+        self.with_scripts(|scripts, world| scripts.left(world, player));
         self.game.left(&mut self.world, player);
         self.dispatch();
         self.world.remove_player(player);
@@ -144,8 +150,8 @@ impl Simulation {
         match message {
             ClientMessage::Rpc { id, name, args, to } => self.call(player, id, name, args, to),
             ClientMessage::Vars { id, mut vars } => {
-                // Those of packages are for their code here, which may trust them.
-                vars.retain(|name, _| self.code.packages.owner_of(name).is_none());
+                // Those of packages and scripts are for their code here, which may trust them.
+                vars.retain(|name, _| !self.is_of_code(name));
                 if !vars.is_empty() {
                     self.world.receive_vars(player, id, vars);
                 }
@@ -181,17 +187,23 @@ impl Simulation {
             RpcTarget::Others => Audience::Except(from),
             RpcTarget::Owner => Audience::One(from),
         };
-        // What games hear from a package with code here is what that code says.
-        let is_of_package = self.code.packages.owner_of(&name).is_some();
-        if !is_of_package && self.world.has_authority(from, id) {
+        // What games hear from a package or script with code here is what that code says.
+        if !self.is_of_code(&name) && self.world.has_authority(from, id) {
             self.world.send_call(audience, id, &name, args, from);
         }
+    }
+
+    /// Whether only the code of a package or script here may use a name.
+    fn is_of_code(&self, name: &str) -> bool {
+        let scripts = self.scripts.as_ref();
+        self.code.packages.owner_of(name).is_some() || scripts.is_some_and(|s| s.owns(name))
     }
 
     // --- For players -----------------------------------------------------------------------------
 
     /// Makes messages of the variables that were set since the last time.
     pub fn send_vars(&mut self) {
+        self.with_scripts(|scripts, world| scripts.flush(world));
         self.world.send_all_changes();
     }
 
@@ -216,6 +228,12 @@ impl Simulation {
     }
 
     // --- Game code -------------------------------------------------------------------------------
+
+    fn with_scripts(&mut self, action: impl FnOnce(&mut dyn Scripts, &mut World)) {
+        if let Some(scripts) = &mut self.scripts {
+            action(scripts.as_mut(), &mut self.world);
+        }
+    }
 
     /// * `package` - None for those of all packages.
     fn with_systems(
@@ -273,6 +291,7 @@ impl Simulation {
                 Event::Despawned(id) => self.despawned(id),
                 Event::OwnerChanged(id, old) => {
                     self.with_components(id, None, |c, world| c.owner_changed(world, id, old));
+                    self.with_scripts(|s, world| s.owner_changed(world, id, old));
                     self.with_behaviour(id, |b, world| b.owner_changed(world, id, old));
                 }
                 Event::Touched(touch) => {
@@ -303,6 +322,7 @@ impl Simulation {
             self.with_components(id, None, |component, world| component.spawned(world, id));
         }
 
+        self.with_scripts(|scripts, world| scripts.spawned(world, id));
         let name = self.world.behaviour(id);
         if name.is_empty() {
             return;
@@ -322,6 +342,7 @@ impl Simulation {
         for Attached { package, mut code } in self.components.remove(&id).into_iter().flatten() {
             code.despawned(&mut self.world.scope(&package), id);
         }
+        self.with_scripts(|scripts, world| scripts.despawned(world, id));
         if let Some(mut behaviour) = self.behaviours.remove(&id) {
             behaviour.despawned(&mut self.world, id);
         }
@@ -338,6 +359,11 @@ impl Simulation {
                 component.released(world, id, other, trigger);
             }
         });
+        let contact = Contact {
+            started,
+            is_trigger: trigger,
+        };
+        self.with_scripts(|scripts, world| scripts.touched(world, id, other, contact));
         self.with_behaviour(id, |behaviour, world| {
             if started {
                 behaviour.touched(world, id, other, trigger);
@@ -347,8 +373,11 @@ impl Simulation {
         });
     }
 
-    /// Only the package that a name belongs to hears a call, or otherwise only the game.
+    /// Only the script or package that a name belongs to hears a call, or otherwise only the game.
     fn called(&mut self, id: ObjectId, from: PlayerId, name: &str, args: &Value) {
+        if let Some(scripts) = self.scripts.as_mut().filter(|s| s.owns(name)) {
+            return scripts.called(&mut self.world, id, from, name, args);
+        }
         match (self.code.packages.owner_of(name), id) {
             (Some((package, name)), 0) => {
                 self.with_systems(Some(&package), |s, world| s.rpc(world, from, name, args));

@@ -100,6 +100,17 @@ impl App {
         self
     }
 
+    /// Runs the scripts of the game that have rules.
+    ///
+    /// * `make` - Makes what runs them. Every server gets a new one.
+    pub fn scripts(
+        mut self,
+        make: impl Fn() -> Box<dyn easel_net_core::Scripts> + Send + Sync + 'static,
+    ) -> Self {
+        self.code.set_scripts(make);
+        self
+    }
+
     /// Adds a service that players can join over. It starts when somebody uses it.
     ///
     /// * `name` - What games give `network.host({ relay })`, and what its addresses start with.

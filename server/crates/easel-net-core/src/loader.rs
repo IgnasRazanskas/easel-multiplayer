@@ -20,6 +20,8 @@ pub struct Planned {
     pub scale: Vec3,
     pub network: Option<NetworkObject>,
     pub components: HashMap<String, Value>,
+    /// Its scripts that are switched on, as [`crate::World::scripts`] gives them.
+    pub scripts: Value,
     /// The networked object that it is or that it is in, by its id in the file.
     pub inside: Option<String>,
     pub rigidbody: Option<Rigidbody>,
@@ -162,6 +164,10 @@ impl Loader {
                 }
                 HashMap::new()
             };
+            let scripts = match network {
+                Some(_) => scripts_of(file, &object.components),
+                None => Value::Null,
+            };
             let collider = object.collider()?;
             let geometry = match collider {
                 Some(Collider {
@@ -177,6 +183,7 @@ impl Loader {
                 scale: object.pose()?.scale,
                 network,
                 components,
+                scripts,
                 inside,
                 rigidbody: object.component("rigidbody")?,
                 collider,
@@ -205,4 +212,17 @@ impl Loader {
             }
         }
     }
+}
+
+fn scripts_of(file: &SceneFile, components: &[Value]) -> Value {
+    let scripts = components.iter().filter_map(|component| {
+        let name = component["type"].as_str()?.strip_prefix("script:")?;
+        if component["enabled"] == false {
+            return None;
+        }
+        let fields = file.scripts.get(name).map(|script| &script["attributes"]);
+        let attributes = &component["attributes"];
+        Some(easel_net::json!({ "name": name, "attributes": attributes, "fields": fields }))
+    });
+    Value::Array(scripts.collect())
 }

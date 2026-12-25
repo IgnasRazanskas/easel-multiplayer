@@ -120,6 +120,53 @@ pub trait System {
     fn rpc(&mut self, world: &mut Scope, from: PlayerId, name: &str, args: &Value) {}
 }
 
+/// Runs the scripts of a game that have rules. There is one for each running game, and it hears of all
+/// objects and players. The code of packages runs before it, and that of the game after it.
+#[allow(unused_variables)]
+pub trait Scripts {
+    /// Whether a call or variable belongs to a script. Players can only call those, and never set them or
+    /// let other games believe that the server said them.
+    fn owns(&self, name: &str) -> bool;
+
+    fn start(&mut self, world: &mut World) {}
+
+    /// 60 times a second, before physics.
+    fn tick(&mut self, world: &mut World, dt: f32) {}
+
+    /// Sets the variables that changed. Right before they are sent.
+    fn flush(&mut self, world: &mut World) {}
+
+    fn spawned(&mut self, world: &mut World, id: ObjectId) {}
+    fn despawned(&mut self, world: &mut World, id: ObjectId) {}
+    fn owner_changed(&mut self, world: &mut World, id: ObjectId, old: PlayerId) {}
+
+    /// * `other` - 0 for scenery. It can be despawned already when a touch ends.
+    fn touched(&mut self, world: &mut World, id: ObjectId, other: ObjectId, touch: Contact) {}
+
+    fn joined(&mut self, world: &mut World, player: PlayerId) {}
+    fn left(&mut self, world: &mut World, player: PlayerId) {}
+
+    /// A player calls something that [`Scripts::owns`]. Nothing about it is checked yet.
+    fn called(
+        &mut self,
+        world: &mut World,
+        id: ObjectId,
+        from: PlayerId,
+        name: &str,
+        args: &Value,
+    ) {
+    }
+}
+
+/// How two objects touch.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Contact {
+    /// False when it ends.
+    pub started: bool,
+    /// Whether one of them is a trigger.
+    pub is_trigger: bool,
+}
+
 pub(crate) type Make<T> = Arc<dyn Fn() -> Box<T> + Send + Sync>;
 
 /// Makes the code of a game and its packages, for each server that runs them.
@@ -129,6 +176,7 @@ pub struct Code {
     pub(crate) behaviours: HashMap<String, Make<dyn Behaviour>>,
     pub(crate) packages: Packages,
     pub(crate) movements: Movements,
+    pub(crate) scripts: Option<Make<dyn Scripts>>,
 }
 
 impl Code {
@@ -141,6 +189,7 @@ impl Code {
             behaviours: HashMap::new(),
             packages,
             movements: Movements::default(),
+            scripts: None,
         }
     }
 
@@ -161,6 +210,11 @@ impl Code {
     /// Says how predicted objects move.
     pub fn set_movements(&mut self, movements: Movements) {
         self.movements = movements;
+    }
+
+    /// Runs scripts with this. Every game gets a new one.
+    pub fn set_scripts(&mut self, make: impl Fn() -> Box<dyn Scripts> + Send + Sync + 'static) {
+        self.scripts = Some(Arc::new(make));
     }
 
     pub fn packages(&self) -> &Packages {

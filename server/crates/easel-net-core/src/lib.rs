@@ -46,7 +46,7 @@ mod walk;
 mod world;
 
 pub use easel_net::packet;
-pub use code::{Behaviour, Code, Component, Game, System};
+pub use code::{Behaviour, Code, Component, Contact, Game, Scripts, System};
 pub use config::Config;
 pub use easel_net::{
     json, math, Authority, ClientMessage, Error, ObjectId, PlayerId, PlayerInfo, Result,
