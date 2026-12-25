@@ -55,6 +55,8 @@ pub struct RayHit {
 }
 
 pub struct Physics {
+    /// The objects of colliders that were removed since the last step, which says that their touches ended.
+    removed: HashMap<ColliderHandle, ObjectId>,
     gravity: Vec3,
     pipeline: PhysicsPipeline,
     parameters: IntegrationParameters,
@@ -118,6 +120,7 @@ impl Physics {
         let mut parameters = IntegrationParameters::default();
         parameters.dt = STEP;
         Self {
+            removed: HashMap::new(),
             gravity,
             pipeline: PhysicsPipeline::new(),
             parameters,
@@ -202,6 +205,12 @@ impl Physics {
     }
 
     pub fn remove(&mut self, body: Body) {
+        if let Some(rigid) = self.bodies.get(body.0) {
+            let object = rigid.user_data as ObjectId;
+            let colliders = rigid.colliders().iter();
+            self.removed
+                .extend(colliders.map(|&collider| (collider, object)));
+        }
         self.entries.remove(&body.0);
         self.bodies.remove(
             body.0,
@@ -410,7 +419,8 @@ impl Physics {
             &(),
             &self.contacts,
         );
-        self.contacts
+        let touches = self
+            .contacts
             .take()
             .into_iter()
             .filter_map(|event| {
@@ -421,11 +431,16 @@ impl Physics {
                     trigger: event.sensor(),
                 })
             })
-            .collect()
+            .collect();
+        self.removed.clear();
+        touches
     }
 
-    /// The object of a collider, or None if it is gone.
+    /// The object of a collider, also of one that was removed since the last step.
     fn object_of(&self, collider: ColliderHandle) -> Option<ObjectId> {
+        if let Some(&object) = self.removed.get(&collider) {
+            return Some(object);
+        }
         let body = self.colliders.get(collider)?.parent()?;
         Some(self.bodies.get(body)?.user_data as ObjectId)
     }
@@ -703,6 +718,27 @@ mod tests {
         assert_eq!(hit.unwrap().object, 5);
         let hit = physics.raycast([0.0, 5.0, 0.0], [0.0, -2.0, 0.0], 10.0, Some(body));
         assert_eq!(hit.unwrap().object, 0);
+    }
+
+    #[test]
+    fn says_that_a_touch_ended_when_a_body_is_removed() {
+        let mut physics = Physics::new([0.0, -9.81, 0.0]);
+        floor(&mut physics);
+        let (body, _) = physics.add(BodyParts {
+            pose: &above(1.0),
+            rigidbody: Some(Rigidbody::default()),
+            collider: Some(Collider::default()),
+            character: None,
+            geometry: None,
+            object: 5,
+        });
+        let touches: Vec<Touch> = (0..30).flat_map(|_| physics.step()).collect();
+        assert!(touches.last().is_some_and(|touch| touch.started));
+        physics.remove(body);
+        let touches = physics.step();
+        assert_eq!(touches.len(), 1, "{touches:?}");
+        assert!(!touches[0].started && touches[0].a.max(touches[0].b) == 5);
+        assert_eq!(physics.step(), []);
     }
 
     #[test]

@@ -464,6 +464,8 @@ impl Behaviour for Player {
 | `owner_changed(world, id, old)`                    | It belongs to someone else                                               |
 | `despawned(world, id)`                             | It is gone                                                               |
 
+`released` also runs when `other` was despawned. `world.exists(other)` is false then.
+
 **Any player can call any object**, with any `args`, so compare `from` with `world.owner(id)` and check
 what arrives. The same is true for `rpc` of the game.
 
