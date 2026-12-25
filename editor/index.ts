@@ -7,7 +7,7 @@ import { addServer, serverKind } from './server-files';
 import { ServerPackages } from './server-packages';
 
 const NEXT_STEPS =
-  'Play starts it from now on. Give shared objects a Network Object component, connect with app.network.connect() in a script, and write rules in scripts that extend NetworkScript.';
+  'Play starts the server from now on. Give shared objects a Network Object component, connect with app.network.connect() in a script, and write rules in scripts that extend NetworkScript.';
 const RUST_STEPS = `Its code is in server/src/. With Rust installed (rustup.rs), Play compiles and starts it.`;
 
 export async function activate(easel: Easel): Promise<void> {
