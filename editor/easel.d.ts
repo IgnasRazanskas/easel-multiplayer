@@ -86,7 +86,6 @@ export type PanelName =
   | 'animGraph'
   | 'versionControl'
   | 'claude'
-  | 'serverConsole'
   | 'console';
 
 export interface Views {
