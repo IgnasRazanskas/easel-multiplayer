@@ -66,11 +66,16 @@ Choose the authority by who may be trusted:
 - **Server** for what all players share or what must not be cheated with: crates, doors, projectiles,
   enemies, health. The server simulates its Rigidbody or moves it in code.
 - **Owner** for what must react at once to its player, usually the character. The game of the owner
-  simulates it as in a single-player game and sends where it is. A modified game can send anything.
+  simulates it as in a single-player game and sends where it is. A modified game can send anything: where the
+  object is, and also any of its [variables](#variables). So nothing on the server should believe those.
 
 In all other games the object follows what the network says, about 0.1 seconds late so that it moves
 smoothly. Its physics body is kinematic there: it pushes other bodies and is not pushed. Do not move
 such an object in a script, and do not call `applyForce`, `move` or `jump` on it.
+
+So a character with authority **Owner** cannot push a crate of the server by walking into it: it stops in front of the
+crate, and the server never sees them touch. Let a script `call` the server instead, which checks the distance and
+uses `apply_impulse`. The server does not push things for characters with authority **Server** either.
 
 The server can teleport an object with authority **Owner** too, for example to respawn a player. The
 game of the owner puts it there at rest, and goes on from there.
@@ -349,6 +354,9 @@ Other options are `--config <file>`, `--public <folder>`, `--scene <path>`, `--m
 
 Other fields are an error. `server.json` is looked for in the current folder, then next to the program.
 
+The first build writes `Cargo.lock`, with the exact versions of all crates that the server uses. Commit it, so that everyone builds
+the same server, and a new version of a crate somewhere else cannot break yours. `target/` is not for version control.
+
 ### What the server simulates
 
 It reads the scene and prefabs once, when it starts or first spawns them, and runs 60 ticks a second:
@@ -445,6 +453,11 @@ impl Behaviour for Player {
 
 **Any player can call any object**, with any `args`, so compare `from` with `world.owner(id)` and check
 what arrives. The same is true for `rpc` of the game.
+
+**The owner of an object with authority Owner can set its variables**, also those that the server set. If the player above has
+that authority, a modified game can give itself `health` again. To prevent that, keep the number in a field of the behaviour,
+such as `health: i64` in `Player`, decide with that, and only use `set_var` to show it to the games. Variables that
+[server code of a package](server-code.md#names) sets are safe, and so are those of objects with authority **Server**.
 
 | `World`                                                                                     | What it does                                                                               |
 | ------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------ |
@@ -584,8 +597,8 @@ either. For it to work:
 
 1. Build the server with the feature `steam`: `cargo run --features steam -- companion`, or
    `cargo build --release --features steam`.
-2. Set `STEAM_APP` in `server/src/main.rs` to the number of the game on Steam. 480 is for tests. A
-   `main.rs` without it needs `.relay("steam", || easel_net_steam::Steam::start(480))` on the `App`,
+2. Set `STEAM_APP` in `server/src/main.rs` to the number of the game on Steam. 480 is for tests: every account has it, and
+   friends see that you play Spacewar. A `main.rs` without it needs `.relay("steam", || easel_net_steam::Steam::start(480))` on the `App`,
    and `Cargo.toml` the feature and dependency of a new server.
 3. The companion runs on the computers of **all** players, also of those who only join, because a page
    cannot talk to Steam. `connect` with a `steam://` address goes through it.
@@ -598,6 +611,13 @@ either. For it to work:
 Two games on one computer cannot test it: Steam does not connect an account to itself. Use two
 computers with two accounts.
 
+| `host` or `connect` fails with                                    | What to do                                                                               |
+| ----------------------------------------------------------------- | ---------------------------------------------------------------------------------------- |
+| `Steam is not available: …`                                       | Start Steam and sign in. Do not run only one of Steam and the companion as administrator |
+| `The companion does not run on this computer, which hosts games.` | Start the companion, also on the computer of a player who only joins                     |
+| `This is your own game. …`                                        | Both sides use the same Steam account                                                    |
+| `The host could not be reached over Steam.`                       | Check the address, and that the host still hosts. Then try again                         |
+
 While someone hosts, their friends can choose **Join Game** in the friends list of Steam. That starts
 their game with `--connect steam://…` on the command line, which the program around the page has to
 give to `network.connect()`.
@@ -606,6 +626,20 @@ give to `network.connect()`.
 under the account that is signed in to Steam there. Dedicated servers of the Steam server list,
 which need no account, lobbies and matchmaking are not possible yet, and neither is **Join Game** for
 a game that already runs.
+
+### How much it can do
+
+Every player gets every networked object, wherever it is. These numbers are from one test on a fast desktop processor, with 50 bots
+and about 4,000 networked objects on a flat map, most of them at rest:
+
+- Each player gets about **300 kB a second**. A player who joins gets about 1 MB at once.
+- The server needs less than half of its time. But all objects at rest are sent again once a second in the same tick, which then takes about
+  70 ms instead of 17, and each player who joins stops the game for about 100 ms. Players can see both as a short stutter.
+- **Over Steam**, a player who joins a game with more than about **2,000** networked objects can miss some of them: Steam refuses more than 512 kB that
+  wait to be sent, and the server does not send them again.
+
+What the game costs in a browser with so many objects was not measured. So only give a Network Object to what changes and what all have to see the
+same: scenery needs none, and a Collider without one is an obstacle on the server too.
 
 ### Extending it
 
@@ -630,12 +664,13 @@ a game that already runs.
 - Clients cannot spawn objects. Call the server, which decides.
 - Networked objects cannot be children of others in spawned prefabs, and a parent of a networked
   object in a scene does not move it.
-- Colliders that take the shape of a Torus mesh, and children turned inside of unevenly scaled
-  parents, differ from those in the game.
+- Convex Hull and Triangle Mesh colliders of a built-in Torus: the server cannot make them. Those of a built-in Sphere and Cone have a
+  few more sides on the server, 20 instead of 16 and 18. Colliders of children turned inside of unevenly scaled parents differ too.
 - Variables that only one player gets. Packages and the game cannot hide anything from the others.
 - The server uses the `rapier3d` crate 0.30, and games a newer release of the same engine for
   JavaScript. Both obey the same settings, but do not simulate bit by bit alike, which does not matter
   as only one of them simulates each object.
+- Transports other than WebSocket and Steam, such as WebTransport or WebRTC. You can [write one](#extending-it).
 
 ## Older projects
 
