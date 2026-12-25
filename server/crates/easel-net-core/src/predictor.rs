@@ -2,6 +2,7 @@
 //! that each input is there when the server gets to its step. When the server says where the character
 //! was, it takes that and repeats the steps since then. What that changes is shown smoothly.
 
+use crate::kinds::{script_state, state_of_script};
 use crate::map::{seconds, Map, Place, Push, Stand, Tick};
 use crate::movement::AnyMovement;
 use crate::physics::STEP;
@@ -73,7 +74,7 @@ impl Predictor {
         place: Place,
         is_alone: bool,
     ) -> Self {
-        let state = vec![0; movement.state_size()];
+        let state = movement.first_state();
         Self {
             id,
             movement,
@@ -94,6 +95,18 @@ impl Predictor {
             is_alone,
             pushes: Vec::new(),
             lag: [0.0; 3],
+        }
+    }
+
+    /// What a script keeps between its steps. Empty for a movement in Rust.
+    pub fn script_state(&self) -> Vec<f32> {
+        script_state(&*self.movement, &self.state).unwrap_or_default()
+    }
+
+    /// Changes that, without a server.
+    pub fn set_script_state(&mut self, numbers: &[f32]) {
+        if self.movement.script().is_some() && numbers.len() == self.state.len() {
+            self.state = state_of_script(numbers);
         }
     }
 

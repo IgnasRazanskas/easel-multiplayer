@@ -4,11 +4,17 @@
 //!
 //! The page asks for memory with [`take`], writes a text or bytes there, and gives it away with the call.
 //! What does not fit into the result of a call is then at [`answer`].
+//!
+//! It needs two functions of the page, in the module `easel`, which run the scripts that say how a character
+//! moves. During their steps, the page calls those here that begin with `mover_`.
 
 use easel_net_core::page::Page;
-use easel_net_core::{json, ObjectId, Packages, SpawnData, Value, Vars};
+use easel_net_core::{
+    json, math, Mover, ObjectId, Packages, ScriptedSteps, SpawnData, Value, Vars,
+};
 use serde::Deserialize;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
 
 /// The components of packages, with the defaults of their fields.
 const PACKAGES: &str = include_str!("../../easel-packages/packages.json");
@@ -21,6 +27,77 @@ struct State {
 thread_local! {
     static STATE: RefCell<Option<State>> = const { RefCell::new(None) };
     static PROBLEM: RefCell<String> = const { RefCell::new(String::new()) };
+    /// What takes a step in a script now.
+    static MOVER: Cell<*mut Mover<'static>> = const { Cell::new(std::ptr::null_mut()) };
+    static MOVED: Cell<[f32; 12]> = const { Cell::new([0.0; 12]) };
+}
+
+#[link(wasm_import_module = "easel")]
+extern "C" {
+    /// See [`ScriptedSteps::ready`]. Both are texts.
+    fn script_ready(name: *const u8, name_size: usize, about: *const u8, size: usize) -> u32;
+    /// See [`ScriptedSteps::step`]. It changes the state in its place.
+    fn script_step(number: u32, state: *mut f32, states: usize, input: *const f32, inputs: usize);
+}
+
+/// The page around this.
+struct PageSteps;
+
+impl ScriptedSteps for PageSteps {
+    fn ready(&self, name: &str, about: &str) -> u32 {
+        unsafe { script_ready(name.as_ptr(), name.len(), about.as_ptr(), about.len()) }
+    }
+
+    fn step(&self, number: u32, mover: &mut Mover, state: &mut [f32], input: &[f32]) {
+        MOVER.set(std::ptr::from_mut(mover).cast());
+        let (states, inputs) = (state.len(), input.len());
+        unsafe { script_step(number, state.as_mut_ptr(), states, input.as_ptr(), inputs) };
+        MOVER.set(std::ptr::null_mut());
+    }
+}
+
+fn mover() -> &'static mut Mover<'static> {
+    let mover = MOVER.get();
+    assert!(
+        !mover.is_null(),
+        "The mover only works while predictedUpdate runs."
+    );
+    // `step` keeps it borrowed for this, and only one thing runs at a time.
+    unsafe { &mut *mover }
+}
+
+fn moved(numbers: [f32; 12]) -> *const f32 {
+    MOVED.set(numbers);
+    MOVED.with(|moved| moved.as_ptr().cast())
+}
+
+/// Gives where 3 numbers are: how far it got.
+#[no_mangle]
+pub extern "C" fn mover_walk(x: f32, y: f32, z: f32) -> *const f32 {
+    let mut numbers = [0.0; 12];
+    numbers[..3].copy_from_slice(&mover().walk([x, y, z]));
+    moved(numbers)
+}
+
+/// Gives where the 12 numbers of [`Mover::numbers`] are.
+#[no_mangle]
+pub extern "C" fn mover_about() -> *const f32 {
+    moved(mover().numbers())
+}
+
+#[no_mangle]
+pub extern "C" fn mover_turn(x: f32, y: f32, z: f32, w: f32) {
+    mover().set_rotation([x, y, z, w]);
+}
+
+#[no_mangle]
+pub extern "C" fn mover_turn_to(yaw: f32) {
+    mover().set_rotation(math::from_yaw(yaw));
+}
+
+#[no_mangle]
+pub extern "C" fn mover_push_force(newton: f32) {
+    mover().set_push_force(newton);
 }
 
 /// What is asked rarely, as JSON.
@@ -149,6 +226,45 @@ pub unsafe extern "C" fn ask(at: *mut u8, size: usize) -> usize {
         let answer = result.unwrap_or_else(|error| json!({ "error": error.to_string() }));
         state.give(answer.to_string().into_bytes())
     })
+}
+
+/// Says which scripts of the game move characters, before a scene is there.
+///
+/// # Safety
+/// See [`given`].
+#[no_mangle]
+pub unsafe extern "C" fn add_scripts(at: *mut u8, size: usize) {
+    let described = String::from_utf8_lossy(&given(at, size)).into_owned();
+    with(|state| {
+        let result = state.page.add_scripts(&described, Rc::new(PageSteps));
+        result.expect("The page describes its scripts as this expects it");
+    });
+}
+
+/// What a script keeps between its steps. Gives how many numbers.
+#[no_mangle]
+pub extern "C" fn state(id: ObjectId) -> usize {
+    with(|state| {
+        let own = state.page.predictor(id);
+        let numbers = own.map_or(Vec::new(), |own| own.script_state());
+        let count = numbers.len();
+        state.give_numbers(numbers);
+        count
+    })
+}
+
+/// Changes that, in a game without a server.
+///
+/// # Safety
+/// See [`given`].
+#[no_mangle]
+pub unsafe extern "C" fn set_state(id: ObjectId, at: *mut u8, size: usize) {
+    let bytes = given(at, size);
+    let numbers = bytes
+        .chunks_exact(4)
+        .map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]]));
+    let numbers: Vec<f32> = numbers.collect();
+    with(|state| state.page.set_script_state(id, &numbers));
 }
 
 /// Gives the contents of a file that was missing, or nothing if there is no such file.

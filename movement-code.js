@@ -3,13 +3,42 @@ const decoder = new TextDecoder();
 
 /** Calls the crate `easel-net-page`, which says what each of these does. */
 export class MovementCode {
-  static async compile(bytes) {
-    const { instance } = await WebAssembly.instantiate(bytes);
-    return new MovementCode(instance.exports);
+  /** @param {import("./rules/movement.js").Movements} [movements] - Those that are written in scripts. */
+  static async compile(bytes, movements) {
+    const code = new MovementCode();
+    const easel = {
+      script_ready: (...text) => movements.ready(...code.texts(...text)),
+      script_step: (number, state, states, input, inputs) => {
+        // Memory that grows during the step is another one afterwards.
+        const next = code.floats(state, states).slice();
+        movements.step(number, next, code.floats(input, inputs).slice());
+        code.floats(state, states).set(next);
+      },
+    };
+    const { instance } = await WebAssembly.instantiate(bytes, { easel });
+    code.exports = instance.exports;
+    if (movements?.kinds.size > 0) code.connect(movements);
+    return code;
   }
 
-  constructor(exports) {
-    this.exports = exports;
+  /** @type {WebAssembly.Exports} */
+  exports = {};
+
+  connect(movements) {
+    const { exports } = this;
+    if (!exports.add_scripts) {
+      throw new Error(
+        'The server is of an older version. File ▸ Add Multiplayer Server… updates it.',
+      );
+    }
+    this.call('add_scripts', ...this.give(encoder.encode(movements.description)));
+    movements.connect({
+      walk: (x, y, z) => this.floats(exports.mover_walk(x, y, z), 3),
+      mover: () => this.floats(exports.mover_about(), 12),
+      turn: exports.mover_turn,
+      turnTo: exports.mover_turn_to,
+      pushForce: exports.mover_push_force,
+    });
   }
 
   ask(request) {
@@ -41,6 +70,15 @@ export class MovementCode {
     if (!this.call('show', id, alpha, dt, other)) return null;
     const numbers = this.numbers(8);
     return { ...placeOf(numbers), isGrounded: numbers[7] === 1 };
+  }
+
+  /** What a movement in a script keeps between its steps. */
+  state(id) {
+    return this.numbers(this.call('state', id));
+  }
+
+  setState(id, state) {
+    this.call('set_state', id, ...this.give(new Uint8Array(new Float32Array(state).buffer)));
   }
 
   shownTime(id, alpha) {
@@ -80,6 +118,18 @@ export class MovementCode {
       const text = decoder.decode(this.bytes(this.exports.problem_at(), size));
       throw new Error(text || String(error), { cause: error });
     }
+  }
+
+  floats(at, count) {
+    return new Float32Array(this.exports.memory.buffer, at >>> 0, count);
+  }
+
+  /** For pairs of a place and a size. */
+  texts(...places) {
+    const [at, size, other, otherSize] = places;
+    return [this.bytes(at, size), this.bytes(other, otherSize)].map((bytes) =>
+      decoder.decode(bytes),
+    );
   }
 
   /** Never kept, as memory that grows is another one. */

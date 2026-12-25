@@ -2,18 +2,20 @@
 //! it through the crate `easel-net-page`, which is WebAssembly, and tests call it as it is.
 
 use crate::files::Files;
+use crate::kinds::{Kinds, Made, ScriptedSteps};
 use crate::loader::{Loader, Source};
 use crate::map::{seconds, Map, Place, Push, Tick, Track};
-use crate::movement::{Kind, Movements, Settings};
+use crate::movement::Movements;
 use crate::packages::Packages;
 use crate::predictor::{Correction, Predictor};
 use easel_net::packet::{decode, encode_inputs};
 use easel_net::{ObjectId, Packet, Result, ServerMessage, SpawnData, Value, Vars};
 use std::collections::BTreeMap;
+use std::rc::Rc;
 
 pub struct Page {
     loader: Loader,
-    movements: Movements,
+    kinds: Kinds,
     map: Option<Map>,
     predictors: BTreeMap<ObjectId, Predictor>,
 }
@@ -23,10 +25,15 @@ impl Page {
     pub fn new(movements: Movements, packages: &Packages) -> Self {
         Self {
             loader: Loader::new(Files::given(), packages.types()),
-            movements,
+            kinds: Kinds::new(movements),
             map: None,
             predictors: BTreeMap::new(),
         }
+    }
+
+    /// Adds the scripts of the game that say how something moves, as `rules/movement.js` describes them.
+    pub fn add_scripts(&mut self, described: &str, steps: Rc<dyn ScriptedSteps>) -> Result<()> {
+        self.kinds.add_scripts(described, steps)
     }
 
     /// Gives the contents of a file, or nothing if it does not exist.
@@ -61,10 +68,9 @@ impl Page {
         let parts = parts?;
         let first = parts.first().ok_or("It has no parts")?;
         let place = (data.position, data.rotation);
-        let movement = first.network.as_ref().map_or("", |own| &own.movement);
-        let track = match self.movements.get(movement) {
-            Some(Kind::Path(make)) => Track::Path {
-                path: make(&Settings(&first.components)),
+        let track = match self.kinds.make(first) {
+            Some(Made::Path(path)) => Track::Path {
+                path,
                 start: first.pose_at(place),
                 vars: data.vars.clone(),
             },
@@ -94,8 +100,7 @@ impl Page {
         let Some((map, first)) = self.map.as_ref().zip(parts.first()) else {
             return Ok(false);
         };
-        let movement = first.network.as_ref().map_or("", |own| &own.movement);
-        let Some(Kind::Movement(make)) = self.movements.get(movement) else {
+        let Some(Made::Movement(movement)) = self.kinds.make(first) else {
             return Ok(false);
         };
         if !map.is_character(data.id) {
@@ -104,7 +109,6 @@ impl Page {
         let place = map
             .last_seen(data.id)
             .unwrap_or((data.position, data.rotation));
-        let movement = make(&Settings(&first.components));
         let tick = (time / seconds(1)).max(0.0) as Tick;
         let is_alone = data.predicted.is_none();
         self.predictors.insert(
@@ -117,7 +121,7 @@ impl Page {
     /// Is another one if the code or the scenery is, so that nothing could be predicted right. The server
     /// says its own in [`SpawnData::predicted`].
     pub fn code(&self) -> String {
-        code_of(&self.movements, self.map.as_ref())
+        code_of(&self.kinds, self.map.as_ref())
     }
 
     /// Ends that, such as when it gets another owner.
@@ -172,6 +176,13 @@ impl Page {
         self.predictors.get(&id)
     }
 
+    /// See [`Predictor::set_script_state`].
+    pub fn set_script_state(&mut self, id: ObjectId, numbers: &[f32]) {
+        if let Some(predictor) = self.predictors.get_mut(&id) {
+            predictor.set_script_state(numbers);
+        }
+    }
+
     /// Where to show a character. See [`Predictor::show`].
     ///
     /// * `other` - The time at which the game shows the objects of others.
@@ -218,6 +229,6 @@ impl Page {
 }
 
 /// See [`Page::code`].
-pub(crate) fn code_of(movements: &Movements, map: Option<&Map>) -> String {
-    format!("{}-{:016x}", movements.code(), map.map_or(0, Map::number))
+pub(crate) fn code_of(kinds: &Kinds, map: Option<&Map>) -> String {
+    format!("{}-{:016x}", kinds.code(), map.map_or(0, Map::number))
 }

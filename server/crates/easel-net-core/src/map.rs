@@ -744,6 +744,14 @@ impl Mover<'_> {
         moved
     }
 
+    /// For `rules/movement.js`: 1 if it stands on something, the gravity, the direction against that, the
+    /// position and the rotation.
+    pub fn numbers(&self) -> [f32; 12] {
+        let is_grounded = f32::from(u8::from(self.is_grounded()));
+        let ([a, b, c], [x, y, z], [i, j, k, w]) = (self.up(), self.position(), self.rotation());
+        [is_grounded, self.gravity(), a, b, c, x, y, z, i, j, k, w]
+    }
+
     fn pose(&self) -> Isometry<Real> {
         at_place((self.stand.position, self.stand.rotation)) * self.character.offset
     }

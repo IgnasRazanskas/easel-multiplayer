@@ -4,7 +4,8 @@ export const HALF = Symbol('half');
 const known = new WeakMap();
 const checked = new WeakSet();
 const wrapped = new WeakMap();
-const MARKS = ['synced', 'server', 'all', 'owner'];
+const MARKS = ['synced', 'predicted', 'server', 'all', 'owner'];
+const OF_FIELDS = ['synced', 'predicted'];
 /** What runs by itself, and where. */
 const BY_THEMSELVES = new Map([
   ...['initialize', 'postInitialize', 'update', 'postUpdate', 'fixedUpdate', 'swap'].map((name) => [
@@ -16,6 +17,7 @@ const BY_THEMSELVES = new Map([
     'on the server',
   ]),
   ...['playerJoined', 'playerLeft'].map((name) => [name, 'on the server']),
+  ['predictedUpdate', 'in the game of the player and on the server'],
 ]);
 
 /** The name that scenes and other scripts use, as PlayCanvas takes it. */
@@ -23,37 +25,45 @@ export const nameOf = (type) =>
   type.scriptName ?? type.__name ?? type.name.replace(/^[A-Z]/, (first) => first.toLowerCase());
 
 /**
- * What the comments of a script say with `@synced`, `@server`, `@all` and `@owner`, also in the classes
+ * What the comments of a script say with `@synced`, `@predicted`, `@server`, `@all` and `@owner`, also in the classes
  * that it extends. Easel writes that into the classes, see `easel.scriptTags` in its docs.
  *
  * @returns {{
  *   synced: string[],
+ *   predicted: string[],
  *   calls: Map<string, { to: 'server' | 'all' | 'owner', isForAnyone: boolean, parameters: object[] }>,
  *   problems: string[],
  * }}
  */
 export function marksOf(type) {
   if (known.has(type)) return known.get(type);
-  const marks = { synced: [], calls: new Map(), problems: [] };
+  const marks = { synced: [], predicted: [], calls: new Map(), problems: [] };
   const chain = [];
   for (let one = type; one?.prototype; one = Object.getPrototypeOf(one)) chain.unshift(one);
   for (const one of chain) {
     if (Object.hasOwn(one, 'scriptTags')) for (const member of one.scriptTags) add(marks, member);
   }
+  const [first] = marks.predicted;
+  if (first !== undefined && typeof type.prototype.predictedUpdate !== 'function') {
+    marks.problems.push(
+      `“${first}” has @predicted, but the script has no predictedUpdate(mover, input, dt) that changes it.`,
+    );
+  }
   if (!Object.hasOwn(type, 'scriptTags')) {
     marks.problems.push(
-      'Easel did not read its comments, so nothing in it is synced or called. The script has to be in src/scripts, with its class at the top level of the file. In an older game, “Get What It Needs…” in the Package Manager updates easel-packages.mjs.',
+      'Easel did not read its comments, so nothing in it is synced, predicted or called. The script has to be in src/scripts, with its class at the top level of the file. In an older game, “Get What It Needs…” in the Package Manager updates easel-packages.mjs.',
     );
   }
   known.set(type, marks);
   return marks;
 }
 
-function add({ synced, calls, problems }, { name, kind, static: isStatic, tags, parameters }) {
+function add(marks, { name, kind, static: isStatic, tags, parameters }) {
+  const { calls, problems } = marks;
   const own = MARKS.filter((mark) => mark in tags);
   if (own.length === 0) return; // tags of other packages
   const [mark] = own;
-  const wanted = mark === 'synced' ? 'field' : 'function';
+  const wanted = OF_FIELDS.includes(mark) ? 'field' : 'function';
   if (own.length > 1) {
     problems.push(`“${name}” has @${own.join(' and @')}, but can only have one of them.`);
   } else if (kind !== wanted || isStatic || name.startsWith('#')) {
@@ -64,8 +74,8 @@ function add({ synced, calls, problems }, { name, kind, static: isStatic, tags, 
     const where = BY_THEMSELVES.get(name);
     const instead = name === 'update' ? ' Rules have serverUpdate(dt) for that.' : '';
     problems.push(`“${name}” runs by itself ${where}, so it cannot be @${mark}.${instead}`);
-  } else if (mark === 'synced') {
-    if (!synced.includes(name)) synced.push(name);
+  } else if (wanted === 'field') {
+    if (!marks[mark].includes(name)) marks[mark].push(name);
   } else {
     calls.set(name, { to: mark, isForAnyone: /^anyone\b/.test(tags[mark]), parameters });
   }

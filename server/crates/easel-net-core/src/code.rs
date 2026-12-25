@@ -1,4 +1,5 @@
 use crate::config::Config;
+use crate::kinds::ScriptedSteps;
 use crate::movement::Movements;
 use crate::packages::Packages;
 use crate::scene::Pose;
@@ -6,6 +7,7 @@ use crate::scope::Scope;
 use crate::world::World;
 use easel_net::{ObjectId, PlayerId, Result, Value};
 use std::collections::HashMap;
+use std::rc::Rc;
 use std::sync::Arc;
 
 /// The rules of a game: what is not about one object. Everything is optional.
@@ -134,6 +136,12 @@ pub trait Scripts {
     /// Whether a call or variable belongs to a script. Players can only call those, and never set them or
     /// let other games believe that the server said them.
     fn owns(&self, name: &str) -> bool;
+
+    /// The scripts that say how characters move, as `rules/movement.js` describes them, and what takes
+    /// their steps. Asked before the world is there.
+    fn movements(&mut self) -> Option<(String, Rc<dyn ScriptedSteps>)> {
+        None
+    }
 
     fn start(&mut self, world: &mut World) {}
 

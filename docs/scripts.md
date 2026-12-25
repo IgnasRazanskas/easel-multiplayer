@@ -69,7 +69,9 @@ first one sits, and both see that.
 | A function with `@server`                              | As a rule                                            | Any game, or another rule                                  |
 | A function with `@all`                                 | In the games of all players                          | Only rules                                                 |
 | A function with `@owner`                               | In the game of the player that the object belongs to | Only rules                                                 |
+| A field with `@predicted`                              | In the game of its player at once, and as a rule     | `predictedUpdate`, and rules                               |
 | `serverStart`, `serverUpdate` and [others](#functions) | As a rule                                            | By themselves                                              |
+| `predictedUpdate(mover, input, dt)`                    | In the game of its player at once, and as a rule     | By itself, see [Predicted movement](prediction.md)         |
 | `<field>Changed(value, old)`                           | In all games                                         | By itself, when the synced field changed                   |
 | `initialize`, `update` and everything else             | In all games, as in every script                     | By itself, or the code of the game. Rules can call helpers |
 

@@ -10,8 +10,10 @@ import { Application, NullGraphicsDevice, type Entity } from 'playcanvas';
 import { build, normalizePath } from 'vite';
 import { afterAll, afterEach, beforeAll, expect, it, vi } from 'vitest';
 import type { Network } from '../index.js';
+import { buildMovement, canBuild } from './build-movement.js';
 import { FakeGame, type SceneObject } from './fake-game';
 import { Arena, Ball, Chair } from './scripts/arena';
+import { Runner, Runners } from './scripts/runner';
 
 const PROGRAM =
   process.env['EASEL_NET_SERVER'] ??
@@ -21,6 +23,7 @@ const PORT = 17843;
 const place = (...position: number[]): SceneObject['components'][number] => ({
   ...{ type: 'transform', position, rotation: [0, 90, 0], scale: [1, 1, 1] },
 });
+const floor = { ...place(0, -0.5, 0), scale: [100, 1, 100] };
 const network = { type: 'network-object' };
 const fields = { goal: { type: 'entity' }, power: { type: 'number', default: 2 } };
 const SCENE = {
@@ -37,11 +40,26 @@ const SCENE = {
     { id: 'Goal', components: [place(1, 2, 3)] },
     { id: 'Start', tags: ['spawn-point'], components: [place(3, 1, 0)] },
     { id: 'Chair', components: [place(0, 0, 5), network, { type: 'script:chair' }] },
+    { id: 'Runners', components: [place(0, 0, 0), network, { type: 'script:runners' }] },
+    { id: 'Floor', components: [floor, { type: 'collider' }] },
   ],
 };
 const PREFAB = {
   scripts: { ball: { attributes: {} } },
   objects: [{ id: 'Ball', components: [place(0, 0, 0), network, { type: 'script:ball' }] }],
+};
+const RUNNER = {
+  scripts: { runner: { attributes: { speed: { type: 'number', default: 5 } } } },
+  objects: [
+    {
+      id: 'Runner',
+      components: [
+        place(0, 0, 0),
+        ...[{ type: 'rigidbody' }, { type: 'character-controller' }, network],
+        { type: 'script:runner', attributes: { speed: 6 } },
+      ],
+    },
+  ],
 };
 
 let folder: string;
@@ -74,8 +92,9 @@ async function bundle(): Promise<string> {
         load: (id) =>
           id === '\0scripts'
             ? `import { start } from ${JSON.stringify(entry)};
-               import * as scripts from ${JSON.stringify(resolve('test/scripts/arena.ts'))};
-               start(Object.values(scripts));`
+               import * as arena from ${JSON.stringify(resolve('test/scripts/arena.ts'))};
+               import * as runner from ${JSON.stringify(resolve('test/scripts/runner.ts'))};
+               start(Object.values({ ...arena, ...runner }));`
             : null,
       },
     ],
@@ -93,17 +112,20 @@ async function bundle(): Promise<string> {
 
 beforeAll(async () => {
   folder = mkdtempSync(join(tmpdir(), 'easel-net-rules-'));
-  const write = (path: string, text: string): void => {
+  const write = (path: string, text: string | Uint8Array): void => {
     mkdirSync(dirname(join(folder, path)), { recursive: true });
     writeFileSync(join(folder, path), text);
   };
   write('public/scenes/Main.scene.json', named(SCENE));
   write('public/prefabs/Ball.prefab.json', named(PREFAB));
+  write('public/prefabs/Runner.prefab.json', named(RUNNER));
+  if (canBuild) write('public/easel-net/movement.wasm', buildMovement());
   write('server.json', JSON.stringify({ public: 'public', listen: `127.0.0.1:${PORT}` }));
   write('scripts.js', await bundle());
-  const read = (path: string): string => readFileSync(join(folder, 'public', path), 'utf8');
+  const read = (path: string): BodyInit =>
+    readFileSync(join(folder, 'public', path)) as unknown as BodyInit;
   vi.stubGlobal('fetch', async (path: string) => new Response(read(path)));
-});
+}, 600_000);
 
 vi.setConfig({ testTimeout: 30_000 });
 
@@ -124,8 +146,9 @@ function createGame(): { app: Application; network: Network; arena: Arena; chair
   const canvas = { getBoundingClientRect: () => ({ width: 1, height: 1 }) } as HTMLCanvasElement;
   const app = new Application(canvas, { graphicsDevice: new NullGraphicsDevice(canvas) });
   apps.push(app);
-  for (const type of [Arena, Ball, Chair]) app.scripts.add(type);
+  for (const type of [Arena, Ball, Chair, Runner, Runners]) app.scripts.add(type);
   app.scripts.addSchema('arena', { attributes: fields } as never);
+  app.scripts.addSchema('runner', RUNNER.scripts.runner as never);
   const game = new FakeGame(app);
   game.addScene(SCENE.objects as SceneObject[], undefined, 'scenes/Main.scene.json');
   const script = <T>(name: string, type: string): T =>
@@ -238,4 +261,51 @@ it.skipIf(!existsSync(PROGRAM))('decides once for two players at the same moment
   expect(printed).toContain('The script “chair” on “Chair” has an error: Error: Failed 3');
   expect(printed).toContain('did nothing: it takes (count?: number)');
   expect(printed).toContain('did nothing: “Chair” has no such rule');
+});
+
+/** The game moves its character at once, with the same steps as the rules. */
+async function run({ app, network }: ReturnType<typeof createGame>): Promise<number[]> {
+  await play(() => app.root.findByName('Runner') !== null);
+  const entity = app.root.findByName('Runner') as Entity;
+  const own = entity.network!;
+  const runner = entity.script!.get('runner') as unknown as Runner;
+  await play(() => own.isPredicted && own.isGrounded);
+  const corrections: number[] = [];
+  own.on('corrected', (metres: number) => corrections.push(metres));
+
+  let steps = 0;
+  await play(() => {
+    own.sendInput({ x: Math.sin(steps / 9), z: Math.cos(steps / 14), jump: steps % 40 === 0 });
+    return ++steps > 120;
+  });
+  expect(runner.drift.length()).toBeGreaterThan(1);
+  // What rules do to it, its game cannot know before.
+  own.sendInput({ x: 1 });
+  await play(() => own.isGrounded && runner.fall <= 0 && Math.abs(runner.drift.z) < 0.01);
+  const before = [...corrections];
+  runner.throwUp(20);
+  await play(() => entity.getPosition().y > 5);
+  expect(runner.heard[1]).toBeCloseTo(6, 1);
+  expect(Math.abs(runner.heard[0]! - entity.getPosition().x)).toBeLessThan(6);
+  if (network.isOnline) expect(corrections.length).toBeGreaterThan(before.length);
+  return before;
+}
+const RUNS = { data: { runs: true } };
+
+it.runIf(canBuild)('moves a character with a script in a game that is played alone', async () => {
+  const errors = vi.spyOn(console, 'error');
+  const game = createGame();
+  game.network.playAlone(RUNS);
+  expect(await run(game)).toEqual([]);
+  expect(errors).not.toHaveBeenCalled();
+});
+
+it.runIf(canBuild && existsSync(PROGRAM))('moves it like the server does', async () => {
+  const errors = vi.spyOn(console, 'error');
+  await startServer();
+  const game = createGame();
+  await joinServer(game.network, RUNS);
+  expect(await run(game)).toEqual([]);
+  expect(errors).not.toHaveBeenCalled();
+  expect(printed).not.toContain('error');
 });

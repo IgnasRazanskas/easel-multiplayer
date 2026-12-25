@@ -25,6 +25,7 @@
     "prepare": "prepare.mjs",
     "scriptTags": [
       "synced",
+      "predicted",
       "server",
       "all",
       "owner"

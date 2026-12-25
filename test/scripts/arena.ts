@@ -27,11 +27,11 @@ export class Arena extends NetworkScript {
     this.said.push('start', power, goal!.name, goal!.getPosition());
     this.said.push(entity.getEulerAngles().y.toFixed(1), this.app.network.findByName('Chair'));
     entity.on('land', (height: number) => this.said.push('land', height));
-    setTimeout(() => this.said.push('timer', this.app.network.time > 0), 60);
   }
 
   playerJoined({ id, name, data }: NetworkPlayer): void {
     this.said.push('joined', id === 0, name, data);
+    setTimeout(() => this.said.push('timer', this.app.network.time > 0), 60);
   }
 
   /** @server */

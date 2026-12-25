@@ -1,16 +1,20 @@
 //! What scripts can ask of the world. The page of a game that is played alone has the same functions, with the
 //! same numbers and texts: `rules/local.js`. What has several numbers is in a buffer that both sides see.
 
-use easel_net_core::{json, ObjectId, Place, Spawn, Value, World};
+use easel_net_core::{json, math, Mover, ObjectId, Place, Spawn, Value, World};
 use std::cell::{Cell, RefCell};
 use std::sync::OnceLock;
 use std::time::Instant;
 
-/// How many numbers the buffer has.
-pub const BUFFER: usize = 16;
+/// How many numbers a function answers with at most.
+const ANSWER: usize = 16;
+/// How many the buffer has: behind an answer is the state and the input of a predicted step, at most as many
+/// as `rules/movement.js` allows.
+pub const BUFFER: usize = ANSWER + 96;
 
 thread_local! {
     static WORLD: Cell<*mut World> = const { Cell::new(std::ptr::null_mut()) };
+    static MOVER: Cell<*mut Mover<'static>> = const { Cell::new(std::ptr::null_mut()) };
     static NUMBERS: RefCell<[f64; BUFFER]> = const { RefCell::new([0.0; BUFFER]) };
     static ERRORS: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
 }
@@ -20,6 +24,26 @@ pub fn with_world<T>(world: &mut World, action: impl FnOnce() -> T) -> T {
     let before = WORLD.replace(world);
     let result = action();
     WORLD.set(before);
+    result
+}
+
+/// Lets the functions below move this character while `action` runs. The numbers of its step are in the
+/// buffer then, and the state is what the script made of it afterwards.
+pub fn with_mover<T>(
+    mover: &mut Mover,
+    state: &mut [f32],
+    input: &[f32],
+    action: impl FnOnce() -> T,
+) -> T {
+    write_from(ANSWER, state.iter().chain(input).copied());
+    MOVER.set(std::ptr::from_mut(mover).cast());
+    let result = action();
+    MOVER.set(std::ptr::null_mut());
+    NUMBERS.with_borrow(|numbers| {
+        for (value, number) in state.iter_mut().zip(&numbers[ANSWER..]) {
+            *value = *number as f32;
+        }
+    });
     result
 }
 
@@ -82,6 +106,13 @@ ops! {
     "sceneObject" => SceneObject,
     "place" => PlaceOf,
     "kick" => Kick,
+    "movementState" => MovementState,
+    "setMovementState" => SetMovementState,
+    "walk" => Walk,
+    "mover" => About,
+    "turn" => Turn,
+    "turnTo" => TurnTo,
+    "pushForce" => PushForce,
     "log" => Log,
     "error" => Error,
 }
@@ -129,6 +160,7 @@ pub fn call(op: Op, args: &mut impl Args) -> Answer {
             let start = START.get_or_init(Instant::now);
             return Answer::Number(start.elapsed().as_secs_f64() * 1000.0);
         }
+        Op::Walk | Op::About | Op::Turn | Op::TurnTo | Op::PushForce => return move_with(op, args),
         _ => {}
     }
     let world = WORLD.get();
@@ -231,7 +263,41 @@ pub fn call(op: Op, args: &mut impl Args) -> Answer {
             return place.map_or(Answer::Nothing, |place| describe_place(&place));
         }
         Op::Kick => world.kick(id, args.text(1)),
+        Op::MovementState => {
+            let state = world.script_state(id, &args.text(1));
+            return state.map_or(Answer::Nothing, |state| {
+                Answer::Text(json!(state).to_string())
+            });
+        }
+        Op::SetMovementState => {
+            let state: Vec<f32> = serde_json::from_str(&args.text(1)).unwrap_or_default();
+            world.set_script_state(id, &state);
+        }
+        Op::Walk | Op::About | Op::Turn | Op::TurnTo | Op::PushForce => {}
         Op::Now | Op::Log | Op::Error => {}
+    }
+    Answer::Nothing
+}
+
+/// The functions of what moves a character during its step.
+fn move_with(op: Op, args: &mut impl Args) -> Answer {
+    let mover = MOVER.get();
+    if mover.is_null() {
+        let why = "The mover only works while predictedUpdate runs. Do not keep it.";
+        return Answer::Error(why.into());
+    }
+    // `with_mover` keeps it borrowed for this, and only one thing runs at a time.
+    let mover = unsafe { &mut *mover };
+    let mut number = |index: usize| args.number(index) as f32;
+    match op {
+        Op::Walk => {
+            let delta = [0, 1, 2].map(number);
+            write(mover.walk(delta));
+        }
+        Op::Turn => mover.set_rotation([0, 1, 2, 3].map(number)),
+        Op::TurnTo => mover.set_rotation(math::from_yaw(number(0))),
+        Op::PushForce => mover.set_push_force(number(0)),
+        _ => write(mover.numbers()),
     }
     Answer::Nothing
 }

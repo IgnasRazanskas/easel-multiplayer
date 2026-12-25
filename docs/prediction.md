@@ -6,8 +6,8 @@ A character with authority **Server** cannot be cheated with, but its player see
 back. With a **Predicted Movement**, the game of that player moves it at once, with the same code as the server. The server still decides:
 if it comes to something else, the game takes that, repeats what the player did since then, and shows the difference smoothly.
 
-The movement is written **once, in Rust**. The server runs it, and the game runs the same code as WebAssembly. Never write it a second time
-in JavaScript.
+The movement is written **once**, in the script of the character or in Rust, and both sides run the same code. There is a
+[ready-made one](#a-character-that-walks-and-jumps) that walks and jumps, and [your own](#movement-of-your-own) is a function of a script.
 
 | A character with                           | Reacts for its player | Its player can cheat | Good for                            |
 | ------------------------------------------ | --------------------- | -------------------- | ----------------------------------- |
@@ -65,6 +65,105 @@ Slopes, steps, gravity scale and skin width are those of the Character Controlle
 
 Save the scene and the prefab, start the server and press Play. Nothing else has to be built by hand.
 
+## Movement of your own
+
+A script that extends `NetworkScript` ([Scripts with rules](scripts.md)) says how its character moves in `predictedUpdate`. This one walks, jumps, and dashes
+once a second:
+
+```ts
+// src/scripts/player.ts, on the root of the player prefab
+import { NetworkScript, type Mover } from 'easel-net';
+import { KEY_A, KEY_D, KEY_S, KEY_SHIFT, KEY_SPACE, KEY_W, Vec3 } from 'playcanvas';
+
+export class Player extends NetworkScript {
+  static scriptName = 'player';
+
+  /** What `sendInput` can say, with what it is while the player holds down nothing. */
+  static input = { x: 0, z: 0, jump: false, dash: false };
+  /** Of those, what should happen once. */
+  static once = ['jump', 'dash'];
+
+  /** @attribute */
+  speed = 5;
+
+  /** @predicted */
+  fallSpeed = 0;
+
+  /**
+   * Seconds until the next dash.
+   * @predicted
+   */
+  wait = 0;
+
+  update() {
+    if (!this.entity.network!.isOwner) return;
+    const held = (key: number) => (this.app.keyboard!.isPressed(key) ? 1 : 0);
+    this.entity.network!.sendInput({
+      x: held(KEY_D) - held(KEY_A),
+      z: held(KEY_S) - held(KEY_W),
+      jump: held(KEY_SPACE) === 1,
+      dash: held(KEY_SHIFT) === 1,
+    });
+  }
+
+  predictedUpdate(mover: Mover, input: typeof Player.input, dt: number) {
+    if (mover.isGrounded) this.fallSpeed = input.jump ? 5 : 0;
+    this.fallSpeed -= mover.gravity * dt;
+
+    this.wait = Math.max(0, this.wait - dt);
+    if (input.dash && this.wait === 0) this.wait = 1;
+    const speed = this.wait > 0.8 ? 20 : this.speed;
+
+    // Whatever arrives here, nobody gets faster than this.
+    const way = new Vec3(input.x, 0, input.z);
+    if (way.length() > 1) way.normalize();
+    if (way.length() > 0) mover.turnTo((Math.atan2(way.x, way.z) * 180) / Math.PI);
+    mover.walk(way.x * speed * dt, this.fallSpeed * dt, way.z * speed * dt);
+  }
+
+  /**
+   * Throws the character into the air.
+   * @server anyone
+   */
+  hit() {
+    this.fallSpeed = 8;
+  }
+}
+```
+
+The object needs a Collider and a Character Controller, and a Network Object with authority **Server**. **Predicted Movement** stays empty: the script on it is
+found by itself. An object can have one such script. A rule spawns the character for each player, with that player as `owner` ([Spawning](scripts.md#spawning)).
+
+| `Mover`                             | What it does                                                                                                                                         |
+| ----------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `walk(delta)`, `walk(x, y, z)`      | Moves by some metres, around obstacles, over steps and along with what it stands on. Gives how far it got. Call it once in each step, also with zero |
+| `isGrounded`                        | Whether it stood on something after the last `walk`, also that of the step before                                                                    |
+| `gravity`, `up`                     | Metres per second squared, with the Gravity Scale of the Character Controller, and the direction against it                                          |
+| `position`, `rotation`              | Where it is in the world, as copies                                                                                                                  |
+| `turnTo(degrees)`, `setRotation(q)` | Turns it: to an angle around the Y axis, or to a `Quat`                                                                                              |
+| `pushForce = 200`                   | How hard it pushes networked objects with a Dynamic Rigidbody, in newton. 0 at the start of each step                                                |
+
+`predictedUpdate` often runs again for the same moment, whenever the server and the game disagree. Both have to come to the same result then. Easel sees to it that it only gets
+what is the same on both sides, and says in the console why something is not there:
+
+- **`dt` is always 1/60.** What a step needs of the last one goes into fields with `@predicted`: numbers, `true` or `false`, or a `Vec3`. Changes of
+  other fields are an error.
+- **Attributes** with numbers, texts and the like can be read. The values are those of the scene or prefab, and not what `spawn` gave in `scripts`.
+- **`input`** has exactly the fields of `static input`, with these types, and numbers are never infinite. Their size is for you to check: a modified game can send anything.
+- What is in `static once` counts for one step. If the next input is late, the server goes on with what was held down last, but without these.
+- `this.entity`, `this.app`, synced fields and functions with `@server`, `@all` or `@owner` are not there. Do sounds and effects in `update`,
+  from `this.entity.network.isGrounded` and the fields with `@predicted`.
+- `Math.random`, `Date.now` and timers are not there. `Math.sin`, `atan2`, `exp`, `log` and `hypot` are, and give the same digits in every browser during the step. **`Math.pow` and `**` are
+  not**: write `x * x`, or `Math.exp(y * Math.log(x))`. In functions outside of the class nothing warns of a `**`.
+- `new Vec3()`, `Quat`, `math.lerp` and functions of your own that only calculate work as everywhere.
+
+Fields with `@predicted` elsewhere:
+
+- **Rules** read and change them: `this.fallSpeed = 8`. The game of the player hears of it after the latency and goes there smoothly. Give a `Vec3` as a whole, as changing its
+  `x` changes a copy.
+- **The game of the player** reads them as they are now, for animations. In the games of others they keep their first value: use a synced field for what others see.
+- `teleport` gives them their first values again.
+
 ## In scripts
 
 - Call `sendInput` in every frame with what is held down, and never `move`, `jump`, `setPosition` or `teleport` on the character while connected.
@@ -101,7 +200,8 @@ no narrow gaps where crates can get between the two, and let the server put crat
 ### Lifts and doors
 
 If the place of an object only depends on the time and its variables, write that as a **path**. The server and every game then know where it is at each
-moment without messages, and characters stand on it as on the ground. This is `server/movement/`, a crate of the game, which you make once:
+moment without messages, and characters stand on it as on the ground. Paths can only be written in Rust yet. Without one, a rule can move a lift
+in `serverUpdate`, with small corrections for those who stand on it. This is `server/movement/`, a crate of the game, which you make once:
 
 ```toml
 # server/movement/Cargo.toml
@@ -165,9 +265,9 @@ something a moment later, such as `world.time() + 0.2`, reaches everyone in time
 
 `time` is that of the server in seconds, `app.network.time` in scripts. Without a server it is that of the game.
 
-## Movement of your own
+## Movement in Rust
 
-A `Movement` has settings that never change, a **state**, such as the speed or a wait, and the **input** of one step. This is a character that
+Most games need none of this. It is for paths, and for those who want to write a movement in Rust. A `Movement` has settings that never change, a **state**, such as the speed or a wait, and the **input** of one step. This is a character that
 flies, as more code in the same file:
 
 ```rust

@@ -30,6 +30,7 @@
 mod code;
 mod config;
 mod files;
+mod kinds;
 mod loader;
 mod map;
 mod mesh;
@@ -52,6 +53,7 @@ pub use easel_net::{
     json, math, Authority, ClientMessage, Error, ObjectId, PlayerId, PlayerInfo, Result,
     ServerMessage, SpawnData, Value, Vars,
 };
+pub use kinds::ScriptedSteps;
 pub use map::{Mover, Push};
 pub use movement::{Movement, Movements, Path, Settings};
 pub use predictor::Correction;

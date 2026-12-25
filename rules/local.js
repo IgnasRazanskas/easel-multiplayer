@@ -1,5 +1,7 @@
 import { Quat, Vec3 } from 'playcanvas';
+import { showInPage } from './errors.js';
 import { nameOf } from './marks.js';
+import { isMovement } from './movement.js';
 import { Rules } from './runtime.js';
 import { connectScript, NetworkScript } from './script.js';
 
@@ -102,6 +104,7 @@ export class LocalRules {
           connectScript(script, object);
         }
         if (enabled === false) continue;
+        if (hasRules && object && isMovement(script.constructor)) object.movement ||= name;
         const fields = this.app.scripts.getSchema?.(name)?.attributes;
         scripts.push({ name, attributes, fields });
       }
@@ -134,6 +137,8 @@ export class LocalRules {
     this.network.playerId = PLAYER;
     this.network.players = new Map([[PLAYER, this.player]]);
     this.added = [...this.known.values()].filter(({ scene }) => scene !== null);
+    // Of what is predicted, if that began before.
+    this.time = this.network.prediction.localTime ?? 0;
   }
 
   /** A server decides from now on, or the game ends. What rules spawned goes away. */
@@ -223,7 +228,7 @@ export class LocalRules {
       this.run(() => this.rules.tick(dt));
       if (this.rules && ready.length > 0) this.run(() => this.startAll(ready));
     } else if (ready.length > 0) {
-      this.rules = new Rules(this.host(), this.types);
+      this.rules = new Rules(this.host(), this.types, this.network.movements);
       this.run(() => this.startAll(ready));
       if (this.rules) this.run(() => this.rules.joined(JSON.stringify(this.player)));
     }
@@ -465,9 +470,14 @@ export class LocalRules {
       },
       kick: (_, reason) => console.warn(`Rules removed the player: ${reason}`),
       log: (text) => console.log(text),
-      // With the error itself, so that the console can show where it was in the script.
-      error: (text, error) =>
-        error ? console.error(text.split('\n', 1)[0], error) : console.error(text),
+      error: showInPage,
+      now: () => performance.now(),
+      movementState: (id, name) => {
+        const state = this.network.prediction.stateOf(objects.get(id)?.object, name);
+        return state ? JSON.stringify(state) : undefined;
+      },
+      setMovementState: (id, text) =>
+        this.network.prediction.setState(objects.get(id)?.object, JSON.parse(text)),
     };
   }
 

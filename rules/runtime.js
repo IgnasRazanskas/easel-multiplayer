@@ -1,4 +1,5 @@
-import { Color, Curve, CurveSet, Vec2, Vec3, Vec4 } from 'playcanvas';
+import { Vec3 } from 'playcanvas';
+import { attributeOf } from './attributes.js';
 import { Emitter } from './emitter.js';
 import {
   explain,
@@ -9,21 +10,15 @@ import {
   RulesMarker,
   RulesPrefab,
 } from './entity.js';
+import { Errors } from './errors.js';
 import { HALF, marksOf, nameOf, newProblems, prepare } from './marks.js';
+import { Movements } from './movement.js';
 import { describeParameters, pack, readArguments, unpack } from './values.js';
 
 const APP_ONLY_IN_GAMES = {
   ...{ keyboard: 'keyboard', mouse: 'mouse', touch: 'touch screen', gamepads: 'gamepads' },
   ...{ graphicsDevice: 'screen', scene: 'screen', assets: 'assets', xr: 'headset' },
 };
-/** What only browsers have, so that a mistake is easy to understand. */
-const OF_BROWSERS =
-  /^ReferenceError: (window|document|localStorage|sessionStorage|navigator|location|fetch|Image|Audio|requestAnimationFrame|XMLHttpRequest|WebSocket|alert|crypto) is not defined/;
-/** Seconds in which the same error is printed once. */
-const QUIET = 5;
-/** So that what modified games send cannot fill the memory. */
-const MAX_ERRORS = 200;
-
 const idOf = (value) => (value instanceof RulesEntity ? value.id : undefined);
 const isEntity = (value) => value instanceof RulesEntity;
 
@@ -87,15 +82,21 @@ export class Rules {
   goneBefore = new Map();
   /** What `spawn` gave the scripts of objects that have not started, by their numbers. */
   given = new Map();
-  /** @type {Map<string, { count: number, time: number }>} */
-  errors = new Map();
   timers = new Map();
   lastTimer = 0;
 
-  /** @param types - The classes of scripts with rules, by their names. */
-  constructor(host, types) {
+  /**
+   * @param types - The classes of scripts with rules, by their names.
+   * @param {Movements} [movements] - What the game of someone who plays alone uses already.
+   */
+  constructor(host, types, movements) {
     this.host = host;
     this.types = types;
+    this.errors = new Errors(
+      (text, error) => host.error(text, error),
+      () => host.now() / 1000,
+    );
+    this.movements = movements ?? new Movements(types, this.errors);
     this.app = new Emitter(this);
     this.app.network = this.network();
     this.app.physics = { raycast: (...args) => this.raycast(...args) };
@@ -271,9 +272,15 @@ export class Rules {
     const script = this.guard({ [HALF]: half, entity }, () => {
       prepare(type);
       const script = new type({ app: this.app, entity, enabled: true });
+      this.connectState(script, half);
+      const named = {
+        entity: (id) => this.named(entity, id),
+        asset: (file) => new RulesAsset(file),
+      };
       for (const [key, field] of Object.entries(fields)) {
         const value = attributes[key] ?? field.default;
-        if (value !== undefined) script[key] = this.attribute(entity, field, value);
+        const isKept = half.marks.predicted.includes(key); // Rust has it already
+        if (value !== undefined && !isKept) script[key] = attributeOf(field, value, named);
       }
       for (const key of Object.keys(given)) {
         if (!(key in script))
@@ -289,43 +296,26 @@ export class Rules {
     if (half.marks.synced.length > 0) this.syncing.push(script);
   }
 
-  /** Makes what a script gets of what a scene file has. */
-  attribute(entity, field, value) {
-    if (field.array) {
-      const one = { ...field, array: false };
-      return Array.isArray(value) ? value.map((item) => this.attribute(entity, one, item)) : value;
-    }
-    if (value === null) return null;
-    switch (field.type) {
-      case 'entity':
-        return this.named(entity, value);
-      case 'asset':
-        return value ? new RulesAsset(value) : null;
-      case 'vec2':
-        return new Vec2(...value);
-      case 'vec3':
-        return new Vec3(...value);
-      case 'vec4':
-        return new Vec4(...value);
-      case 'rgb':
-      case 'rgba':
-        return new Color(...value);
-      case 'curve': {
-        const curve = Array.isArray(value.keys?.[0])
-          ? new CurveSet(value.keys)
-          : new Curve(value.keys);
-        curve.type = value.type;
-        return curve;
-      }
-      case 'json':
-        return Object.fromEntries(
-          field.schema.map((child) => {
-            const item = value[child.name] ?? child.default ?? null;
-            return [child.name, this.attribute(entity, child, item)];
-          }),
-        );
-      default:
-        return value;
+  /** Lets rules use the fields with `@predicted`, which Rust keeps for its steps. */
+  connectState(script, { entity, name, marks }) {
+    const { host, movements } = this;
+    const read = () => JSON.parse(host.movementState(entity.id, name) ?? 'null');
+    // Until its steps begin, or for an object without a Character Controller.
+    const first = Object.fromEntries(marks.predicted.map((key) => [key, script[key]]));
+    for (const key of marks.predicted) {
+      Object.defineProperty(script, key, {
+        ...{ configurable: true, enumerable: true },
+        get() {
+          const state = read();
+          return state ? movements.stateOf(name, key, state) : first[key];
+        },
+        set(next) {
+          const state = read() ?? movements.numbersOf(name, first);
+          movements.putState(name, key, next, state);
+          first[key] = next;
+          host.setMovementState(entity.id, JSON.stringify(state));
+        },
+      });
     }
   }
 
@@ -433,7 +423,7 @@ export class Rules {
   called(id, fullName, text, from) {
     const refuse = (why) => {
       const who = this.players.get(from)?.name ?? from;
-      this.print(`A call of ${fullName.slice(0, 80)} by “${who}” did nothing: ${why}.`);
+      this.errors.print(`A call of ${fullName.slice(0, 80)} by “${who}” did nothing: ${why}.`);
     };
     const [name, call] = fullName.split('.');
     const entity = this.entities.get(id);
@@ -488,25 +478,7 @@ export class Rules {
   }
 
   report(script, error) {
-    const text = String(error);
-    const missing = OF_BROWSERS.exec(text);
-    const hint = missing ? ` Only games have “${missing[1]}”, and servers do not.` : '';
-    const stack = String(error?.stack ?? '');
-    const trace = stack.startsWith(text) ? stack.slice(text.length).trimEnd() : `\n${stack}`;
-    this.print(`${this.nameOf(script)} has an error: ${text}${hint}`, trace.trimEnd(), error);
-  }
-
-  /** One that comes again and again is only counted for a while. */
-  print(text, trace = '', error = null) {
-    const now = this.host.time();
-    if (this.errors.size > MAX_ERRORS) this.errors.clear();
-    const known = this.errors.get(text) ?? { count: 0, time: -Infinity };
-    this.errors.set(text, known);
-    known.count += 1;
-    if (now - known.time < QUIET) return;
-    const times = known.count > 1 ? ` (${known.count} times)` : '';
-    Object.assign(known, { count: 0, time: now });
-    this.host.error(`${text}${times}${trace}`, error);
+    this.errors.report(this.nameOf(script), error);
   }
 
   /** The host had to stop a script, which does not run again. Gives its name. */

@@ -14,11 +14,15 @@ mod host;
 mod source_map;
 
 use easel_net_core::{
-    json, Config, Contact, ObjectId, PlayerId, Pose, Result, Scripts, Value, World,
+    json, Config, Contact, Mover, ObjectId, PlayerId, Pose, Result, ScriptedSteps, Scripts, Value,
+    World,
 };
 use engine::{Arg, Engine, Failure};
 use source_map::SourceMap;
+use std::cell::{Cell, RefCell};
+use std::collections::HashSet;
 use std::path::Path;
+use std::rc::Rc;
 use std::time::Duration;
 
 /// How long scripts may run without a break. A step of the server is 1/60 of a second.
@@ -30,8 +34,9 @@ const FILE: &str = "scripts.js";
 
 /// The scripts of one running game.
 pub struct GameScripts {
-    engine: Engine,
-    map: Option<SourceMap>,
+    /// Movements use it too, while the world takes a step. Both never happen at once.
+    engine: Rc<RefCell<Engine>>,
+    map: Rc<Option<SourceMap>>,
     /// As scenes have them.
     names: Vec<String>,
 }
@@ -65,65 +70,119 @@ impl GameScripts {
 
     pub fn new(code: &str, map: Option<&str>) -> Result<Self> {
         let mut scripts = Self {
-            engine: Engine::new(LIMIT, MEMORY),
-            map: map.and_then(SourceMap::parse),
+            engine: Rc::new(RefCell::new(Engine::new(LIMIT, MEMORY))),
+            map: Rc::new(map.and_then(SourceMap::parse)),
             names: Vec::new(),
         };
-        let started = scripts.engine.run(FILE, code);
-        let named = started.and_then(|()| scripts.engine.call("names", &[]));
+        let started = scripts.engine.borrow_mut().run(FILE, code);
+        let named = started.and_then(|()| scripts.engine.borrow_mut().call("names", &[]));
         match named {
             Ok(names) => scripts.names = serde_json::from_str(&names.unwrap_or_default())?,
             Err(failure) => {
                 let (why, stack) = explain(&failure);
-                let stack = scripts.located(stack);
+                let stack = located(&scripts.map, stack);
                 return Err(
                     format!("The rules of the game cannot start. A script {why}: {stack}").into(),
                 );
             }
         }
-        scripts.print_errors();
+        print_errors(&scripts.engine, &scripts.map);
         Ok(scripts)
     }
 
     /// Bytes that scripts use now.
     pub fn memory(&mut self) -> usize {
-        self.engine.memory()
-    }
-
-    /// Names the files of the game instead of places in the one that was made of them.
-    fn located(&self, stack: &str) -> String {
-        match &self.map {
-            Some(map) => map.locate(stack, FILE),
-            None => stack.to_string(),
-        }
+        self.engine.borrow_mut().memory()
     }
 
     fn call(&mut self, world: &mut World, name: &'static str, args: &[Arg]) {
-        let result = host::with_world(world, || self.engine.call(name, args));
-        self.print_errors();
+        let result = host::with_world(world, || self.engine.borrow_mut().call(name, args));
+        print_errors(&self.engine, &self.map);
         let Err(failure) = result else {
             return;
         };
         // The runtime knows which script it was, and goes on without it.
-        let who = host::with_world(world, || self.engine.call("interrupted", &[]));
+        let who = host::with_world(world, || self.engine.borrow_mut().call("interrupted", &[]));
         let who = who.ok().flatten().unwrap_or_else(|| "A script".into());
         let (why, stack) = explain(&failure);
         let end = "It does not run again until the server starts anew.";
-        eprintln!("{who} {why}. {end}\n{}", self.located(stack));
+        eprintln!("{who} {why}. {end}\n{}", located(&self.map, stack));
         // What was left of this step.
         if name == "tick" || name == "goOn" {
             self.call(world, "goOn", args);
         }
     }
+}
 
-    fn print_errors(&mut self) {
-        for text in host::take_errors() {
-            eprintln!("{}", self.located(&text));
+/// Names the files of the game instead of places in the one that was made of them.
+fn located(map: &Option<SourceMap>, stack: &str) -> String {
+    match map {
+        Some(map) => map.locate(stack, FILE),
+        None => stack.to_string(),
+    }
+}
+
+fn print_errors(engine: &RefCell<Engine>, map: &Option<SourceMap>) {
+    for text in host::take_errors() {
+        eprintln!("{}", located(map, &text));
+    }
+    for text in engine.borrow_mut().take_rejected() {
+        let text = located(map, &text);
+        eprintln!("A script has an error in a promise that nothing waited for: {text}");
+    }
+}
+
+/// Runs `predictedUpdate` of scripts, whenever a character takes a step.
+struct Steps {
+    engine: Rc<RefCell<Engine>>,
+    map: Rc<Option<SourceMap>>,
+    /// Those that had to be stopped do not run again.
+    stopped: RefCell<HashSet<u32>>,
+    /// The number of the last script that was asked for, if none answers.
+    none: Cell<u32>,
+}
+
+impl Steps {
+    /// What the last call reported, and why it did not finish.
+    fn print(&self, failure: Option<&Failure>) {
+        print_errors(&self.engine, &self.map);
+        if let Some(failure) = failure {
+            let (why, stack) = explain(failure);
+            let end = "It does not move again until the server starts anew.";
+            eprintln!(
+                "A predictedUpdate {why}. {end}\n{}",
+                located(&self.map, stack)
+            );
         }
-        for text in self.engine.take_rejected() {
-            let text = self.located(&text);
-            eprintln!("A script has an error in a promise that nothing waited for: {text}");
+    }
+}
+
+impl ScriptedSteps for Steps {
+    fn ready(&self, name: &str, about: &str) -> u32 {
+        let args = [Arg::Text(name), Arg::Text(about)];
+        let result = self.engine.borrow_mut().call("ready", &args);
+        self.print(result.as_ref().err());
+        let number = result.ok().flatten().and_then(|text| text.parse().ok());
+        number.unwrap_or_else(|| {
+            let none = self.none.get() - 1;
+            self.none.set(none);
+            self.stopped.borrow_mut().insert(none);
+            none
+        })
+    }
+
+    fn step(&self, number: u32, mover: &mut Mover, state: &mut [f32], input: &[f32]) {
+        if self.stopped.borrow().contains(&number) {
+            return;
         }
+        let args = [f64::from(number), state.len() as f64, input.len() as f64].map(Arg::Number);
+        let mut engine = self.engine.borrow_mut();
+        let result = host::with_mover(mover, state, input, || engine.call("step", &args));
+        drop(engine);
+        if result.is_err() {
+            self.stopped.borrow_mut().insert(number);
+        }
+        self.print(result.as_ref().err());
     }
 }
 
@@ -147,6 +206,17 @@ impl Scripts for GameScripts {
     fn owns(&self, name: &str) -> bool {
         let script = name.split_once('.').map(|(script, _)| script);
         script.is_some_and(|script| self.names.iter().any(|own| own == script))
+    }
+
+    fn movements(&mut self) -> Option<(String, Rc<dyn ScriptedSteps>)> {
+        let described = self.engine.borrow_mut().call("movements", &[]).ok()??;
+        let steps = Steps {
+            engine: self.engine.clone(),
+            map: self.map.clone(),
+            stopped: RefCell::default(),
+            none: Cell::new(u32::MAX),
+        };
+        Some((described, Rc::new(steps)))
     }
 
     fn start(&mut self, world: &mut World) {

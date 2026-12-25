@@ -8,9 +8,13 @@ import {
 } from './network-protocol.js';
 import { networkSettings } from './network-settings.js';
 import { Prediction } from './prediction.js';
+import { Errors, showInPage } from './rules/errors.js';
 import { LocalRules } from './rules/local.js';
+import { nameOf } from './rules/marks.js';
+import { Movements } from './rules/movement.js';
+import { NetworkScript } from './rules/script.js';
 
-export { NetworkScript } from './rules/script.js';
+export { NetworkScript };
 
 /** What the server listens on unless it is told otherwise. */
 const SERVER_PORT = 7777;
@@ -130,6 +134,8 @@ export class NetworkObject extends EventHandler {
     this.entity = entity;
     this.settings = settings;
     this.authority = settings.authority;
+    /** What says how its game predicts it. If that is a script on it, the name of that. */
+    this.movement = settings.movement;
     /** What to show, the oldest first. */
     this.snapshots = [];
     this.shown = null;
@@ -215,7 +221,7 @@ export class NetworkObject extends EventHandler {
    */
   sendInput(data) {
     if (!this.isOwner) return;
-    if (this.settings.movement) this.network.prediction.hold(this, data);
+    if (this.movement) this.network.prediction.hold(this, data);
     if (!this.isSpawned) {
       this.held = data;
       return;
@@ -491,6 +497,19 @@ export class Network extends EventHandler {
       app.off('update', this.update, this);
       this.disconnect();
     });
+  }
+
+  /** The scripts that say how their characters move, which games predict. */
+  get movements() {
+    if (!this.scriptMovements) {
+      const own = this.app.scripts.list().filter((type) => type.prototype instanceof NetworkScript);
+      const errors = new Errors(showInPage, () => performance.now() / 1000);
+      this.scriptMovements = new Movements(
+        new Map(own.map((type) => [nameOf(type), type])),
+        errors,
+      );
+    }
+    return this.scriptMovements;
   }
 
   /** This computer's clock, in seconds. */

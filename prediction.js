@@ -39,6 +39,8 @@ export class Prediction {
     this.local = new Map();
     this.localScene = this.localTurn = null;
     this.lastId = 0;
+    /** Without a server: what rules changed before the object is predicted. */
+    this.states = new WeakMap();
   }
 
   // --- With a server ---------------------------------------------------------------------------
@@ -181,7 +183,7 @@ export class Prediction {
         this.predict(id, item, this.clock);
         if (item.isRefused) {
           console.warn(
-            `The predicted movement "${object.settings.movement}" of "${object.entity.name}" is not there, or needs a Character Controller. Look for its name in server/movement/.`,
+            `The predicted movement "${object.movement}" of "${object.entity.name}" is not there, or needs a Character Controller.`,
           );
         }
       }
@@ -237,6 +239,24 @@ export class Prediction {
     }
   }
 
+  /** The numbers of the fields with `@predicted` of a script, or null while nothing predicts them here. */
+  stateOf(object, name) {
+    if (object?.movement !== name) return null;
+    if (object.isPredicted) return this.try(() => this.code.state(this.predictedId(object)));
+    return null;
+  }
+
+  /** Rules changed them, without a server. */
+  setState(object, state) {
+    if (object.isPredicted) this.try(() => this.code.setState(this.predictedId(object), state));
+    else if (object) this.states.set(object, state); // until it is
+  }
+
+  /** Without a server, the rules have other numbers for objects. */
+  predictedId(object) {
+    return this.network.state === 'offline' ? this.local.get(object)?.id : object.id;
+  }
+
   /** A script put it somewhere, without a server. */
   teleport(object) {
     const item = this.items.get(this.local.get(object)?.id);
@@ -249,11 +269,13 @@ export class Prediction {
     this.scene = scene;
     const { turn } = this;
     try {
-      this.loading ??= loadCode();
+      this.loading ??= loadCode(this.network.movements);
       const code = await this.loading;
       if (turn !== this.turn) return;
       if (!(await this.ask(code, { t: 'start', scene }))) return;
       this.code = code;
+      // Rules began before it was loaded, and doors open by their time.
+      this.clock = this.network.rules.time;
     } catch (error) {
       if (turn === this.turn) this.fail(error);
       return;
@@ -345,6 +367,9 @@ export class Prediction {
       if (!predicts) return;
       item.isPredicted = true;
       source.object.setPredicted(true);
+      const state = this.states.get(source.object);
+      if (state) this.code.setState(id, state);
+      this.states.delete(source.object);
     });
   }
 
@@ -425,7 +450,7 @@ export class Prediction {
 const position = new Vec3();
 const rotation = new Quat();
 
-const hasMovement = ({ settings, authority }) => settings.movement !== '' && authority === 'server';
+const hasMovement = ({ movement, authority }) => movement !== '' && authority === 'server';
 
 /** As the server does it: up to the velocity that it would go on with, with no more than a force. */
 function push(physics, velocity, force) {
@@ -440,7 +465,7 @@ function push(physics, velocity, force) {
   if (impulse > 0) physics.applyImpulse({ x: x * impulse, y: y * impulse, z: z * impulse });
 }
 
-async function loadCode() {
+async function loadCode(movements) {
   // In one piece, so that Build Game sees that the file is used.
   const response = await fetch(import.meta.env.BASE_URL + 'easel-net/movement.wasm');
   const bytes = new Uint8Array(response.ok ? await response.arrayBuffer() : []);
@@ -449,5 +474,5 @@ async function loadCode() {
       'public/easel-net/movement.wasm is missing. Play in Easel, npm run dev and builds make it from server/.',
     );
   }
-  return MovementCode.compile(bytes);
+  return MovementCode.compile(bytes, movements);
 }

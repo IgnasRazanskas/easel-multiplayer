@@ -1,6 +1,7 @@
 use crate::code::{Behaviour, Code, Component, Contact, Game, Scripts, System};
 use crate::config::Config;
 use crate::files::Files;
+use crate::kinds::Kinds;
 use crate::physics::{Touch, STEP};
 use crate::scene::Pose;
 use crate::scope::Scope;
@@ -62,15 +63,20 @@ impl Simulation {
             let (package, systems) = package.start();
             Running { package, systems }
         });
-        let world = World::new(config, files, code.packages.types(), code.movements.clone())?;
         let scripts = code.scripts.as_ref().map(|make| make(config));
+        let mut scripts = scripts.transpose()?.flatten();
+        let mut kinds = Kinds::new(code.movements.clone());
+        if let Some((described, steps)) = scripts.as_mut().and_then(|own| own.movements()) {
+            kinds.add_scripts(&described, steps)?;
+        }
+        let world = World::new(config, files, code.packages.types(), kinds)?;
         let mut simulation = Self {
             code: code.clone(),
             game: (code.game)(),
             packages: packages.collect(),
             components: BTreeMap::new(),
             behaviours: BTreeMap::new(),
-            scripts: scripts.transpose()?.flatten(),
+            scripts,
             world,
         };
         simulation.with_systems(None, |system, world| system.start(world));

@@ -72,7 +72,8 @@ export class NetworkObjectScope extends NetworkScope {
  *
  * Comments say where its members belong. `@synced` above a field: only rules change it, and all games see it.
  * `@server` above a function: games call it, and it runs as a rule. `@all` and `@owner`: rules call it, and it
- * runs in all games, or in that of the player who owns the object.
+ * runs in all games, or in that of the player who owns the object. `@predicted` above a field: what
+ * `predictedUpdate` changes and needs in the next step.
  */
 export class NetworkScript extends Script {
   /** The player who called the rule that runs now. Null in games, and if another rule called it. */
@@ -91,6 +92,36 @@ export interface NetworkScript {
   playerJoined?(player: NetworkPlayer): void;
   /** A rule for when somebody left. Prefabs that they own go away after it. */
   playerLeft?(player: NetworkPlayer): void;
+  /**
+   * Moves a character by one step of 1/60 of a second, on the server and at once in the game of its player.
+   * It often runs again for the same step, so it only depends on the mover, the input, attributes and fields
+   * with `@predicted`. The class says what `input` can be: `static input = { x: 0, jump: false }`.
+   */
+  predictedUpdate?(mover: Mover, input: object, dt: number): void;
+}
+
+/** Moves a character during `predictedUpdate`. */
+export interface Mover {
+  /**
+   * Moves by some metres, around obstacles, over steps and along with what it stands on. Gives how far it got.
+   * Call it once in each step, also with zero.
+   */
+  walk(delta: Vec3): Vec3;
+  walk(x: number, y: number, z: number): Vec3;
+  /** Whether it stood on something after the last `walk`, also that of the step before. */
+  readonly isGrounded: boolean;
+  /** Metres per second squared, with the Gravity Scale of the Character Controller. */
+  readonly gravity: number;
+  /** The direction against gravity. */
+  readonly up: Vec3;
+  readonly position: Vec3;
+  readonly rotation: Quat;
+  /** Turns it to an angle around the Y axis, in degrees. */
+  turnTo(degrees: number): void;
+  setRotation(rotation: Quat): void;
+  setRotation(x: number, y: number, z: number, w: number): void;
+  /** How hard it pushes what it walks against, in newton. 0 at the start of each step. */
+  set pushForce(newton: number);
 }
 
 /** What rules give `app.network.spawn`. */

@@ -65,7 +65,7 @@ fn word(words: &mut std::slice::Iter<u32>) -> u32 {
 }
 
 /// Not for what a broken or modified game can send instead of a number.
-fn finite(value: f32) -> f32 {
+pub(crate) fn finite(value: f32) -> f32 {
     if value.is_finite() {
         value
     } else {
@@ -204,10 +204,18 @@ impl Settings<'_> {
 /// A [`Movement`] whose state and input are only words, so that all kinds can be kept alike.
 pub(crate) trait AnyMovement {
     fn state_size(&self) -> usize;
+    /// What it is at first.
+    fn first_state(&self) -> Vec<u32> {
+        vec![0; self.state_size()]
+    }
     fn input_size(&self) -> usize;
     fn read_input(&self, value: &Value) -> Vec<u32>;
     fn guess(&self, last: &[u32]) -> Vec<u32>;
     fn step(&self, mover: &mut Mover, state: &mut Vec<u32>, input: &[u32]);
+    /// The name of the script that it is written in.
+    fn script(&self) -> Option<&str> {
+        None
+    }
 }
 
 impl<M: Movement> AnyMovement for M {

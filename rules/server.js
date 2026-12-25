@@ -2,6 +2,9 @@ import { Script } from 'playcanvas';
 import { nameOf } from './marks.js';
 import { Rules } from './runtime.js';
 
+/** As in `host.rs`: how many numbers its functions answer with at most. */
+const ANSWER = 16;
+
 /** What `easel-net` is for the scripts of a game while they run on a server. */
 export class NetworkScript extends Script {
   caller = null;
@@ -21,6 +24,13 @@ export function start(scripts) {
   }
   const rules = new Rules(host, types);
   addTimers(rules);
+  const { movements } = rules;
+  const answered = (action) => (action(), host.numbers);
+  movements.connect({
+    walk: (x, y, z) => answered(() => host.walk(x, y, z)),
+    mover: () => answered(host.mover),
+    ...{ turn: host.turn, turnTo: host.turnTo, pushForce: host.pushForce },
+  });
   const functions = Object.getOwnPropertyNames(Rules.prototype);
   globalThis.rules = Object.fromEntries(
     functions
@@ -28,6 +38,14 @@ export function start(scripts) {
       .map((name) => [name, rules[name].bind(rules)]),
   );
   globalThis.rules.names = () => JSON.stringify([...types.keys()]);
+  // The numbers of a step are behind those that the functions of the host answer with.
+  const numbersAt = (start, count) => host.numbers.subarray(ANSWER + start, ANSWER + start + count);
+  Object.assign(globalThis.rules, {
+    movements: () => movements.description,
+    ready: (name, text) => String(movements.ready(name, text)),
+    step: (number, states, inputs) =>
+      movements.step(number, numbersAt(0, states), numbersAt(states, inputs)),
+  });
 }
 
 /** The engine only has the language itself. This is what scripts expect everywhere. */

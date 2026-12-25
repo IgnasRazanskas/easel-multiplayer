@@ -59,7 +59,7 @@ function idOf(value) {
 export function connectScript(script, object) {
   const type = script.constructor;
   const name = nameOf(type);
-  const { synced, calls } = marksOf(type);
+  const { synced, predicted, calls } = marksOf(type);
   for (const problem of newProblems(type)) console.error(`The script “${name}”: ${problem}`);
   prepare(type);
   const { network } = object;
@@ -67,6 +67,7 @@ export function connectScript(script, object) {
   script[HALF] = half;
   const entityOf = (id) => network.find(id);
 
+  for (const key of predicted) showState(half, script, key);
   const fields = new Map();
   for (const key of synced) fields.set(key, syncField(half, script, key, entityOf));
   for (const [key, { to }] of calls) {
@@ -88,6 +89,23 @@ export function connectScript(script, object) {
     own?.call(script);
     for (const field of fields.values()) field.start();
   };
+}
+
+/** Lets a game see what it predicts of its own character. */
+function showState({ network, object, name, where }, script, key) {
+  const first = script[key];
+  Object.defineProperty(script, key, {
+    ...{ configurable: true, enumerable: true },
+    get() {
+      const state = network.prediction.stateOf(object, name);
+      return (state && network.movements.stateOf(name, key, state)) ?? first;
+    },
+    set() {
+      console.error(
+        `Only predictedUpdate and rules can change “${key}” of ${where}. What the player does goes into sendInput.`,
+      );
+    },
+  });
 }
 
 /** Makes a field of a script one that only its rules can change. */

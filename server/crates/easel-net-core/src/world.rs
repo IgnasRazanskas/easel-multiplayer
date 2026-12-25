@@ -1,8 +1,9 @@
 use crate::config::Config;
 use crate::files::Files;
+use crate::kinds::{state_of_script, Kinds, Made};
 use crate::loader::{Loader, Planned, Source};
 use crate::map::{seconds, Map, Tick, Track};
-use crate::movement::{words_of, Data, Kind, Movements, Path, Settings};
+use crate::movement::{words_of, Data, Path};
 use crate::packages::ComponentTypes;
 use crate::page::code_of;
 use crate::physics::{Body, BodyParts, Physics, Touch, STEP};
@@ -193,7 +194,7 @@ pub struct World {
     scene: String,
     player_prefab: Option<String>,
     physics: Physics,
-    movements: Movements,
+    kinds: Kinds,
     /// Only there if something is predicted.
     map: Option<Map>,
     /// Steps that an input can be late.
@@ -216,7 +217,7 @@ impl World {
         config: &Config,
         files: Files,
         types: ComponentTypes,
-        movements: Movements,
+        kinds: Kinds,
     ) -> Result<Self> {
         let loader = Loader::new(files, types);
         let file = loader.scene(&config.scene)?;
@@ -225,7 +226,7 @@ impl World {
             scene: config.scene.clone(),
             player_prefab: config.player_prefab.clone(),
             physics: Physics::new(file.settings.gravity),
-            movements,
+            kinds,
             map: None,
             late_steps: (config.late_inputs.clamp(0.0, 1.0) / STEP).round() as Tick,
             objects: BTreeMap::new(),
@@ -676,6 +677,23 @@ impl World {
         }
     }
 
+    /// The fields with `@predicted` of a script, as `rules/movement.js` has them. None if that script does not
+    /// move the object.
+    pub fn script_state(&self, id: ObjectId, script: &str) -> Option<Vec<f32>> {
+        match &self.objects.get(&id)?.drive {
+            Some(Drive::Character(own)) => own.script_state(script),
+            _ => None,
+        }
+    }
+
+    /// Changes them, as in [`World::set_movement_state`].
+    pub fn set_script_state(&mut self, id: ObjectId, numbers: &[f32]) {
+        let drive = self.objects.get_mut(&id).and_then(|o| o.drive.as_mut());
+        if let Some(Drive::Character(own)) = drive {
+            own.set_state(state_of_script(numbers));
+        }
+    }
+
     pub fn is_grounded(&self, id: ObjectId) -> bool {
         let object = self.objects.get(&id);
         match object.map(|object| (&object.drive, object.body)) {
@@ -814,24 +832,22 @@ impl World {
 
     /// What the Predicted Movement of an object says.
     fn drive(&self, part: &Planned, settings: &NetworkObject) -> Option<Drive> {
-        if settings.movement.is_empty() {
+        let movement = self.kinds.name_of(part);
+        if movement.is_empty() {
             return None;
         }
-        let problem = match self.movements.get(&settings.movement) {
+        let problem = match self.kinds.make(part) {
             _ if settings.authority == Authority::Owner => "only works with the authority Server",
-            None => "is not there. Look for its name in server/movement",
-            Some(Kind::Movement(_)) if part.character.is_none() => "needs a Character Controller",
-            Some(Kind::Movement(make)) => {
-                let movement = make(&Settings(&part.components));
+            None => "is not there. A script needs none: leave the Predicted Movement empty then",
+            Some(Made::Movement(_)) if part.character.is_none() => "needs a Character Controller",
+            Some(Made::Movement(movement)) => {
                 let place = (part.pose.position, part.pose.rotation);
                 let predicted = Predicted::new(movement, self.tick as Tick, place);
                 return Some(Drive::Character(predicted));
             }
-            Some(Kind::Path(make)) => {
-                return Some(Drive::Path(make(&Settings(&part.components)), part.pose));
-            }
+            Some(Made::Path(path)) => return Some(Drive::Path(path, part.pose)),
         };
-        let (name, movement) = (&part.name, &settings.movement);
+        let name = &part.name;
         eprintln!("The predicted movement \"{movement}\" of \"{name}\" {problem}");
         None
     }
@@ -885,7 +901,7 @@ impl World {
             scale: object.scale,
             vars: object.vars.clone(),
             predicted: matches!(object.drive, Some(Drive::Character(_)))
-                .then(|| code_of(&self.movements, self.map.as_ref())),
+                .then(|| code_of(&self.kinds, self.map.as_ref())),
         })
     }
 

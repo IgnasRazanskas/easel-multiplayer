@@ -3,6 +3,7 @@
 //! the character is taken back to that step and goes on from there with what the player really did. So a
 //! player never gets more steps than time has passed, and a late packet corrects nobody.
 
+use crate::kinds::script_state;
 use crate::map::{Map, Outcome, Place, Stand, Tick};
 use crate::movement::AnyMovement;
 use easel_net::math::{Quat, Vec3};
@@ -46,7 +47,7 @@ pub struct Predicted {
 
 impl Predicted {
     pub fn new(movement: Box<dyn AnyMovement>, tick: Tick, (position, rotation): Place) -> Self {
-        let state = vec![0; movement.state_size()];
+        let state = movement.first_state();
         let stand = Stand {
             position,
             rotation,
@@ -107,13 +108,19 @@ impl Predicted {
         if is_jump {
             now.stand.is_grounded = false;
             now.stand.ground = 0;
-            now.state.fill(0);
+            now.state = self.movement.first_state();
             self.is_jumped = true;
         }
     }
 
     pub fn state(&self) -> &[u32] {
         &self.now().state
+    }
+
+    /// The state as the numbers of a script, if that is what moves it.
+    pub fn script_state(&self, name: &str) -> Option<Vec<f32>> {
+        let is_same = self.movement.script() == Some(name);
+        script_state(&*self.movement, self.state()).filter(|_| is_same)
     }
 
     /// Code of the server changes the state of its movement.
