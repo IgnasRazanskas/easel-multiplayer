@@ -1,12 +1,20 @@
 /**
- * Predicted movement is Rust code that games run as WebAssembly. This is how to build it, for the editor
- * (`editor/movement.ts`) and for `npm run dev` and `npm run build` (`prepare.mjs`).
+ * Predicted movement is Rust code that games run as WebAssembly. A finished one comes with this package,
+ * and a game with a server in Rust builds its own, because the two have to be of the same code. This is how
+ * to do that, for the editor (`editor/movement.ts`) and for `npm run dev` and `npm run build`
+ * (`prepare.mjs`).
  */
 
 const TRIPLE = 'wasm32-unknown-unknown';
 const IGNORED = '/public/easel-net/';
 
 export const MOVEMENT = 'easel-net/movement.wasm';
+/** The one for games without Rust code, in this package. */
+export const READY = 'ready/movement.wasm';
+/** One that was made on this computer, with the server next to it. */
+export const OWN_READY = 'ready/dist/movement.wasm';
+/** A project with this file has a server in Rust. */
+export const RUST_SERVER = 'server/crates/easel-net/Cargo.toml';
 export const IGNORE_FILE = '.gitignore';
 export const PAGE_CRATE = 'server/crates/easel-net-page/Cargo.toml';
 export const ADD_TARGET = ['target', 'add', TRIPLE];
@@ -28,9 +36,22 @@ export const OLD_SERVER =
 export function withIgnored(text) {
   if (text.split(/\r?\n/).includes(IGNORED)) return null;
   const gap = text === '' ? '' : text.endsWith('\n') ? '\n' : '\n\n';
-  return `${text}${gap}# Built from server/ by the package Multiplayer.\n${IGNORED}\n`;
+  return `${text}${gap}# Made by the package Multiplayer.\n${IGNORED}\n`;
 }
 
+const CODE = /\.[cm]?[jt]s$/;
+
+/** Whether a file can have a script that moves a character itself. */
+export function isCode(path) {
+  return CODE.test(path) && !path.includes('node_modules/') && !/\.(?:d|test)\.[cm]?ts$/.test(path);
+}
+
+/** Whether a script has a function `predictedUpdate`. */
+export function movesItself(code) {
+  return /^\s*predictedUpdate\s*\(/m.test(code);
+}
+
+/** Whether an object of a scene or prefab names a movement. */
 export function hasMovement(json) {
   if (!json.includes('"movement"')) return false;
   let data;

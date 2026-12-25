@@ -4,3 +4,4 @@ editor/easel.d.ts
 server/target/
 # Written by tests, or read by them as Easel writes such files.
 test/course/
+ready/dist/

@@ -1,0 +1,64 @@
+# Makes the files that games without Rust code use, and puts them in a draft of a release.
+# ready/README.md says what to do with it.
+name: Ready-made files
+
+on:
+  workflow_dispatch:
+    inputs:
+      name:
+        description: A name that no release has yet, such as server-2
+        required: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: never
+
+jobs:
+  windows:
+    name: For Windows
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - run: node ready/build.mjs windows windows-steam
+      - uses: actions/upload-artifact@v7
+        with:
+          name: windows
+          path: ready/dist
+
+  linux:
+    name: For Linux
+    # An older one, as programs also run on systems that are newer than where they were made.
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - run: node ready/build.mjs linux linux-steam movement
+      - uses: actions/upload-artifact@v7
+        with:
+          name: linux
+          path: ready/dist
+
+  draft:
+    name: Draft of the release
+    needs: [windows, linux]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      NAME: ${{ inputs.name }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v7
+        with:
+          name: windows
+          path: ready/dist
+      - uses: actions/download-artifact@v7
+        with:
+          name: linux
+          path: ready/dist
+      - run: node ready/build.mjs --pack release "$NAME"
+      - run: gh release create "$NAME" release/* --draft --title "$NAME" --notes "Files that Easel downloads for games without Rust code." --target "$GITHUB_SHA"

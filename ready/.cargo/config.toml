@@ -1,3 +1,7 @@
 # So that it runs on computers without the libraries of Visual Studio.
 [target.x86_64-pc-windows-msvc]
 rustflags = ["-C", "target-feature=+crt-static"]
+
+# The library of Steam is next to the program.
+[target.x86_64-unknown-linux-gnu]
+rustflags = ["-C", "link-arg=-Wl,-rpath,$ORIGIN"]
