@@ -208,6 +208,7 @@ impl Predictor {
         let before = self.place();
 
         self.keep_time(answer.margin.into());
+        let last = self.open.back().map(|step| step.input.clone());
         while self
             .open
             .front()
@@ -231,10 +232,10 @@ impl Predictor {
         self.stand = truth;
         self.state = state.to_vec();
         let now = answer.tick + Tick::from(answer.behind);
-        if now >= self.tick {
-            // This game stood still for a while, and the server went on.
-            self.tick = now + EARLY.1 as Tick;
-            self.open.clear();
+        let (is_late, in_time) = (now >= self.tick, now + EARLY.1 as Tick);
+        if is_late && self.tick < answer.tick {
+            // This game stood still for a while, and the server went on without it.
+            self.tick = in_time;
         }
         // Before its first step, the server went on without an input.
         let first = self.open.front().map_or(self.tick, |step| step.tick);
@@ -255,6 +256,20 @@ impl Predictor {
         } else {
             sub(self.offset, change)
         };
+        if is_late {
+            // The server still takes the inputs of all open steps, and guesses those that it does not have.
+            let input = last.map_or(nothing, |input| self.movement.guess(&input));
+            let start = self.previous.0;
+            while self.tick < in_time {
+                self.previous = self.place();
+                let step = self.take(map, self.tick, input.clone());
+                self.open.push_back(step);
+                self.tick += 1;
+            }
+            self.offset = sub(self.offset, sub(self.previous.0, start));
+            self.extra = 0;
+            self.margins.clear();
+        }
         Some(Correction {
             error: error.unwrap_or(moved),
             moved,

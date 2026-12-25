@@ -309,6 +309,33 @@ fn stands_on_what_games_are_told() {
 }
 
 #[test]
+fn keeps_the_keys_of_a_game_that_is_late() {
+    for (late, delay) in [(1, 0), (3, 0), (5, 0), (1, 1), (3, 1), (3, 2), (5, 3)] {
+        // It trembles a bit there, so its game never begins right where the server goes on.
+        let mut test = Test::new([1.2345, 1.2, 5.4321]);
+        for _ in 0..90 {
+            test.server.tick();
+        }
+        let messages = test.server.spawn_messages().into_iter();
+        let mut spawns = messages.filter_map(|message| match message {
+            ServerMessage::Spawn { object } if object.id == test.own => Some(object),
+            _ => None,
+        });
+        let data = spawns.next().unwrap();
+        let time = test.server.world().time() - f64::from(late) / 60.0;
+        test.page.spawn(&data).unwrap();
+        assert!(test.page.predict(&data, time).unwrap());
+
+        test.run(late as usize + 1, delay, &Value::Null, |_| false);
+        test.run(60, delay, &json!({ "x": 1 }), |_| false);
+        let moved = test.corrections.iter().map(|one| one.moved);
+        let largest = moved.fold(0.0, f32::max);
+        assert!(test.corrections.len() > 40);
+        assert!(largest < 0.005, "{largest} m when {late} late with {delay}");
+    }
+}
+
+#[test]
 fn a_character_without_prediction_is_not_stuck_in_one_with() {
     for x in [-15.0, -14.5, -14.0] {
         let mut test = Test::new([x, 1.0, -15.0]);
