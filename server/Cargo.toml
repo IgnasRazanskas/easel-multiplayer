@@ -8,11 +8,14 @@ edition = "2021"
 publish = false
 
 [features]
+# Runs the rules that are in scripts of the game. Easel turns this on if there are any.
+scripts = ["dep:easel-net-scripts"]
 # Lets players join over the relay servers of Steam: cargo run --features steam
 steam = ["dep:easel-net-steam"]
 
 [dependencies]
 easel-net-server = { path = "crates/easel-net-server" }
+easel-net-scripts = { path = "crates/easel-net-scripts", optional = true }
 easel-net-steam = { path = "crates/easel-net-steam", optional = true }
 
 # Physics is too slow without it, also while developing.

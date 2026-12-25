@@ -8,6 +8,8 @@ fn main() -> ExitCode {
     let app = App::new(|| MyGame)
         // The name is what a Network Object has as its Behaviour.
         .behaviour("lift", Lift::default);
+    #[cfg(feature = "scripts")]
+    let app = app.scripts(easel_net_scripts::loader());
     #[cfg(feature = "steam")]
     let app = app.relay("steam", |config| {
         easel_net_steam::Steam::start(config.steam_app)
