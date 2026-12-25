@@ -75,3 +75,6 @@ The game and the server have to speak the same version of the protocol: `PROTOCO
 ## License
 
 [MIT](LICENSE)
+
+Games do not have to credit Multiplayer. Its files may be used, changed and shared as part of a game and its
+server without the copyright and license notice.
