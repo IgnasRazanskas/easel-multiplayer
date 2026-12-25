@@ -35,7 +35,9 @@ mod map;
 mod mesh;
 pub mod movement;
 mod packages;
+pub mod page;
 mod predicted;
+mod predictor;
 mod physics;
 mod scene;
 mod scope;
@@ -52,6 +54,7 @@ pub use easel_net::{
 };
 pub use map::Mover;
 pub use movement::{Movement, Movements, Path, Settings};
+pub use predictor::Correction;
 pub use packages::{Package, Packages};
 pub use physics::{RayHit, STEP, TICK_RATE};
 pub use scene::Pose;

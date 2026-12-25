@@ -1,0 +1,252 @@
+//! The player's side of a predicted character. It takes its steps at once, some ahead of the server, so
+//! that each input is there when the server gets to its step. When the server says where the character
+//! was, it takes that and repeats the steps since then. What that changes is shown smoothly.
+
+use crate::map::{Map, Place, Stand, Tick};
+use crate::movement::AnyMovement;
+use easel_net::math::{add, distance, length, scale, sub, Quat, Vec3};
+use easel_net::packet::{Answer, Inputs};
+use easel_net::{ObjectId, Value};
+use std::collections::VecDeque;
+
+/// Seconds after which a third of a correction can still be seen.
+const SMOOTHING: f32 = 0.1;
+/// Corrections further than this are shown at once, in metres.
+const SNAP: f32 = 3.0;
+/// Answers to look at before it changes how far it is ahead, two seconds.
+const ANSWERS: usize = 40;
+/// How many steps early three of four inputs should be there.
+const EARLY: (i32, i32) = (1, 4);
+/// It never gets further ahead of what the server answered.
+const MAX_OPEN: usize = 120;
+
+struct Step {
+    tick: Tick,
+    input: Vec<u32>,
+    stand: Stand,
+    state: Vec<u32>,
+    /// It may end somewhere else now that more is known about where things are.
+    is_near_object: bool,
+}
+
+/// What an answer changed.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Correction {
+    /// Metres between the server and the prediction, at the same step.
+    pub error: f32,
+    /// Metres that the character moved now because of that.
+    pub moved: f32,
+}
+
+pub struct Predictor {
+    id: ObjectId,
+    movement: Box<dyn AnyMovement>,
+    /// The step to take next.
+    tick: Tick,
+    stand: Stand,
+    state: Vec<u32>,
+    /// Before the last step, to show it in between.
+    previous: Place,
+    open: VecDeque<Step>,
+    answered: Tick,
+    /// What is left to see of the last corrections.
+    offset: Vec3,
+    margins: Vec<i32>,
+    /// Steps to take more or less than usual.
+    extra: i32,
+}
+
+impl Predictor {
+    /// * `tick` - The step that the server will be at when an input that is sent now arrives.
+    pub(crate) fn new(
+        id: ObjectId,
+        movement: Box<dyn AnyMovement>,
+        tick: Tick,
+        place: Place,
+    ) -> Self {
+        let state = vec![0; movement.state_size()];
+        Self {
+            id,
+            movement,
+            tick: tick + EARLY.0 as Tick + 1,
+            stand: Stand {
+                position: place.0,
+                rotation: place.1,
+                is_grounded: false,
+                ground: 0,
+            },
+            state,
+            previous: place,
+            open: VecDeque::new(),
+            answered: 0,
+            offset: [0.0; 3],
+            margins: Vec::new(),
+            extra: 0,
+        }
+    }
+
+    pub fn tick(&self) -> Tick {
+        self.tick
+    }
+
+    pub fn place(&self) -> Place {
+        (self.stand.position, self.stand.rotation)
+    }
+
+    pub fn is_grounded(&self) -> bool {
+        self.stand.is_grounded
+    }
+
+    /// Takes one step, or now and then none or two, to stay in time with the server.
+    pub(crate) fn advance(&mut self, map: &mut Map, input: &Value) {
+        let input = self.movement.read_input(input);
+        let steps = (1 + self.extra).max(0);
+        self.extra = (self.extra + 1 - steps).min(0);
+        let start = self.stand.position;
+        self.previous = self.place();
+        for _ in 0..steps {
+            if self.open.len() >= MAX_OPEN {
+                return; // the server does not answer
+            }
+            self.previous = self.place();
+            let step = self.take(map, self.tick, input.clone());
+            self.open.push_back(step);
+            self.tick += 1;
+        }
+        // More steps than one are no reason to jump ahead.
+        self.offset = sub(self.offset, sub(self.previous.0, start));
+    }
+
+    fn take(&mut self, map: &mut Map, tick: Tick, input: Vec<u32>) -> Step {
+        let (stand, state) = (&mut self.stand, &mut self.state);
+        let outcome = map.step(self.id, tick, &*self.movement, stand, state, &input);
+        Step {
+            tick,
+            input,
+            stand: self.stand.clone(),
+            state: self.state.clone(),
+            is_near_object: outcome.is_near_object,
+        }
+    }
+
+    /// All inputs without an answer, as any packet can get lost.
+    pub fn inputs(&self) -> Option<Inputs> {
+        let first = self.open.front()?.tick;
+        let mut runs: Vec<(u8, Vec<u32>)> = Vec::new();
+        for step in &self.open {
+            match runs.last_mut() {
+                Some((count, input)) if *input == step.input && *count < u8::MAX => *count += 1,
+                _ => runs.push((1, step.input.clone())),
+            }
+        }
+        Some(Inputs {
+            id: self.id,
+            first,
+            size: self.movement.input_size(),
+            runs,
+        })
+    }
+
+    /// The server says how the character was before a step. None if that is no news.
+    pub(crate) fn receive(&mut self, map: &mut Map, answer: &Answer) -> Option<Correction> {
+        if answer.tick <= self.answered || answer.words.len() != 9 + self.state.len() {
+            return None;
+        }
+        self.answered = answer.tick;
+        let number = |i: usize| f32::from_bits(answer.words[i]);
+        let truth = Stand {
+            position: [number(0), number(1), number(2)],
+            rotation: [number(3), number(4), number(5), number(6)],
+            is_grounded: answer.words[7] != 0,
+            ground: answer.words[8],
+        };
+        let state = &answer.words[9..];
+        let before = self.place();
+
+        self.keep_time(answer.margin.into());
+        while self
+            .open
+            .front()
+            .is_some_and(|step| step.tick + 1 < answer.tick)
+        {
+            self.open.pop_front();
+        }
+        let own = self
+            .open
+            .front()
+            .filter(|step| step.tick + 1 == answer.tick);
+        let error = own.map(|own| distance(own.stand.position, truth.position));
+        let is_same = own.is_some_and(|own| own.stand == truth && own.state == state);
+        if own.is_some() {
+            self.open.pop_front();
+        }
+        if is_same && !self.open.iter().any(|step| step.is_near_object) {
+            return Some(Correction::default());
+        }
+
+        self.stand = truth;
+        self.state = state.to_vec();
+        let now = answer.tick + Tick::from(answer.behind);
+        if now >= self.tick {
+            // This game stood still for a while, and the server went on.
+            self.tick = now + EARLY.1 as Tick;
+            self.open.clear();
+        }
+        // Before its first step, the server went on without an input.
+        let first = self.open.front().map_or(self.tick, |step| step.tick);
+        let nothing = self.movement.read_input(&Value::Null);
+        for tick in answer.tick..first {
+            self.previous = self.place();
+            self.take(map, tick, nothing.clone());
+        }
+        for i in 0..self.open.len() {
+            let (tick, input) = (self.open[i].tick, self.open[i].input.clone());
+            self.previous = self.place();
+            self.open[i] = self.take(map, tick, input);
+        }
+        let change = sub(self.stand.position, before.0);
+        let moved = length(change);
+        self.offset = if answer.is_jump || moved > SNAP {
+            [0.0; 3]
+        } else {
+            sub(self.offset, change)
+        };
+        Some(Correction {
+            error: error.unwrap_or(moved),
+            moved,
+        })
+    }
+
+    /// Runs a step more or less when inputs reach the server too late or too early. A clock that is a bit
+    /// too fast needs that every few seconds.
+    fn keep_time(&mut self, margin: i32) {
+        self.margins.push(margin);
+        if self.margins.len() < ANSWERS {
+            return;
+        }
+        self.margins.sort_unstable();
+        // A lost packet makes some late whatever this does, and the server repairs that.
+        let usual = self.margins[ANSWERS / 4];
+        self.margins.clear();
+        if usual < EARLY.0 {
+            self.extra = (EARLY.0 - usual + 1).min(20);
+        } else if usual > EARLY.1 {
+            self.extra = EARLY.0 + 1 - usual;
+        }
+    }
+
+    /// Where to show it.
+    ///
+    /// * `alpha` - How far it is from the last step to the next, from 0 to 1.
+    /// * `dt` - Seconds since it was shown last.
+    pub fn show(&mut self, alpha: f32, dt: f32) -> Place {
+        self.offset = scale(self.offset, libm::expf(-dt / SMOOTHING));
+        let (from, _) = self.previous;
+        let position = add(from, scale(sub(self.stand.position, from), alpha));
+        (add(position, self.offset), self.rotation(alpha))
+    }
+
+    fn rotation(&self, alpha: f32) -> Quat {
+        crate::map::between(self.previous, self.place(), alpha).1
+    }
+}

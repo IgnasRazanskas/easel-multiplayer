@@ -1,0 +1,260 @@
+//! A server and the game of one player, who predicts their character, without a network between them.
+
+use easel_net_core::math::distance;
+use easel_net_core::packet::{decode, encode_answer, encode_transforms, Inputs, Packet};
+use easel_net_core::page::Page;
+use easel_net_core::{
+    json, ClientMessage, Code, Config, Correction, Game, Movements, ObjectId, Packages, Path,
+    PlayerInfo, Pose, ServerMessage, Simulation, SpawnData, Value, Vars,
+};
+use std::collections::VecDeque;
+
+const SCENE: &str = "scenes/Main.scene.json";
+const PLAYER: &str = "prefabs/Player.prefab.json";
+
+struct Nothing;
+impl Game for Nothing {}
+
+/// Goes up by a metre in a second, and stays there.
+struct Lift;
+impl Path for Lift {
+    fn place(&self, start: &Pose, _: &Vars, time: f64) -> Pose {
+        let mut pose = *start;
+        pose.position[1] += (time as f32 - 1.0).clamp(0.0, 1.0);
+        pose
+    }
+}
+
+fn movements() -> Movements {
+    let mut movements = Movements::new();
+    movements.path("lift", |_| Lift);
+    movements
+}
+
+fn thing(id: &str, position: [f32; 3], scale: [f32; 3], mut more: Vec<Value>) -> Value {
+    more.push(json!({ "type": "transform", "position": position, "scale": scale }));
+    more.push(json!({ "type": "collider" }));
+    json!({ "id": id, "name": id, "components": more })
+}
+
+fn files() -> [(String, Vec<u8>); 2] {
+    let scene = json!({ "objects": [
+        thing("Floor", [0.0, -0.5, 0.0], [40.0, 1.0, 40.0], vec![]),
+        thing("Lift", [0.0, 0.1, 8.0], [3.0, 0.2, 3.0], vec![
+            json!({ "type": "rigidbody", "bodyType": "kinematic" }),
+            json!({ "type": "network-object", "movement": "lift" }),
+        ]),
+        thing("Crate", [3.0, 0.5, 0.0], [1.0; 3], vec![
+            json!({ "type": "rigidbody", "mass": 10 }),
+            json!({ "type": "network-object" }),
+        ]),
+    ] });
+    let player = json!({ "objects": [{ "id": "player", "name": "Player", "components": [
+        { "type": "character-controller" },
+        { "type": "network-object", "movement": "easel-net/walk" },
+    ] }] });
+    [(SCENE, scene), (PLAYER, player)]
+        .map(|(path, data)| (path.to_string(), data.to_string().into_bytes()))
+}
+
+struct Test {
+    server: Simulation,
+    page: Page,
+    own: ObjectId,
+    corrections: Vec<Correction>,
+}
+
+impl Test {
+    fn new(at: [f32; 3]) -> Self {
+        let config = Config {
+            player_prefab: Some(PLAYER.to_string()),
+            ..Config::default()
+        };
+        let mut code = Code::new(|| Nothing, Packages::default());
+        code.set_movements(movements());
+        let mut server = Simulation::with_files(&config, &code, files()).unwrap();
+        server.add_player(PlayerInfo {
+            id: 1,
+            name: "Ada".to_string(),
+            data: Value::Null,
+        });
+        server.joined(1);
+        let own = server.world().objects_of(1)[0];
+        server.world_mut().teleport(own, at, [0.0, 0.0, 0.0, 1.0]);
+
+        let mut page = Page::new(movements(), &Packages::default());
+        // It asks for what it needs.
+        assert_eq!(page.start(SCENE).unwrap(), [SCENE]);
+        for (path, bytes) in files() {
+            page.add_file(&path, bytes);
+        }
+        assert!(page.start(SCENE).unwrap().is_empty());
+        let mut spawns: Vec<SpawnData> = Vec::new();
+        for message in server.spawn_messages() {
+            if let ServerMessage::Spawn { object } = message {
+                assert!(page.spawn(&object).unwrap().is_empty());
+                spawns.push(object);
+            }
+        }
+        let data = spawns.iter().find(|data| data.id == own).unwrap();
+        assert!(page.predict(data, 0).unwrap());
+        Self {
+            server,
+            page,
+            own,
+            corrections: Vec::new(),
+        }
+    }
+
+    /// Lets time go on, with packets that take some steps each way.
+    ///
+    /// * `is_lost` - Whether the packets of a step never arrive.
+    fn run(&mut self, steps: usize, delay: usize, input: &Value, is_lost: impl Fn(usize) -> bool) {
+        let mut up = VecDeque::from(vec![None; delay]);
+        let mut down: VecDeque<Vec<Vec<u8>>> = vec![Vec::new(); delay].into();
+        for step in 0..steps {
+            for packet in down.pop_front().unwrap_or_default() {
+                let correction = self.page.receive(&packet);
+                self.corrections
+                    .extend(correction.map(|(_, correction)| correction));
+            }
+            self.page.advance(self.own, input);
+            up.push_back(self.page.inputs(self.own).filter(|_| !is_lost(step)));
+            if let Some(packet) = up.pop_front().flatten() {
+                match decode::<ClientMessage>(&packet) {
+                    Ok(Packet::Inputs(inputs)) => self.server.receive_inputs(1, inputs),
+                    other => panic!("{other:?}"),
+                }
+            }
+            self.server.tick();
+            let time = self.server.world().time();
+            let transforms: Vec<_> = self.server.take_transforms();
+            let transforms: Vec<_> = transforms.into_iter().map(|(_, own)| own).collect();
+            let mut packets = encode_transforms(time, &transforms);
+            let answers = self.server.take_answers();
+            packets.extend(answers.iter().map(|(_, answer)| encode_answer(answer)));
+            down.push_back(if is_lost(step + 1) {
+                Vec::new()
+            } else {
+                packets
+            });
+        }
+    }
+
+    fn send(&mut self, first: u32, count: usize, x: f32) {
+        let input = [x, 0.0, 0.0, f32::NAN].map(f32::to_bits);
+        let mut words = input.to_vec();
+        words[2] = 0; // does not jump
+        self.server.receive_inputs(
+            1,
+            Inputs {
+                id: self.own,
+                first,
+                size: 4,
+                runs: vec![(1, words); count],
+            },
+        );
+    }
+
+    fn place(&self) -> [f32; 3] {
+        self.server.world().position(self.own)
+    }
+
+    fn stats(&self) -> (u64, u64) {
+        self.server.world().prediction_stats()[0].1
+    }
+}
+
+#[test]
+fn is_never_corrected_where_both_sides_know_everything() {
+    let mut test = Test::new([0.0, 1.2, 5.0]);
+    let onto_lift = json!({ "z": 1, "yaw": 90 });
+    test.run(40, 6, &onto_lift, |step| step % 5 == 1);
+    test.run(120, 6, &Value::Null, |step| step % 7 == 2);
+    test.run(60, 6, &json!({ "x": -1, "jump": true }), |_| false);
+    assert!(test.corrections.len() > 100);
+    // The first tells where the character was put before the game predicted anything.
+    let wrong = test.corrections[1..]
+        .iter()
+        .filter(|own| own.moved > 0.0 || own.error > 0.0);
+    assert_eq!(wrong.count(), 0);
+    let (lost, repeated) = test.stats();
+    assert_eq!(lost, 0);
+    assert!(repeated > 0, "nothing was late in this test");
+}
+
+#[test]
+fn rides_a_lift() {
+    let mut test = Test::new([0.0, 1.3, 8.0]);
+    test.run(50, 3, &Value::Null, |_| false);
+    let before = test.place();
+    test.run(100, 3, &Value::Null, |_| false);
+    assert!(
+        (test.place()[1] - before[1] - 1.0).abs() < 0.01,
+        "{:?}",
+        test.place()
+    );
+    assert!(test.server.world().is_grounded(test.own));
+    // The game is some steps ahead, and a character at rest moves by about a millimetre.
+    let own = test.page.predictor(test.own).unwrap();
+    assert!(distance(own.place().0, test.place()) < 0.005);
+}
+
+#[test]
+fn pushes_a_crate_and_stays_together() {
+    let mut test = Test::new([1.0, 1.2, 0.0]);
+    let box_ = test.server.world().find("Crate").unwrap();
+    test.run(90, 6, &json!({ "x": 1 }), |_| false);
+    assert!(test.server.world().position(box_)[0] > 3.5);
+    test.run(60, 6, &Value::Null, |_| false);
+    let own = test.page.predictor(test.own).unwrap();
+    assert!(distance(own.place().0, test.place()) < 0.01);
+}
+
+#[test]
+fn goes_where_server_code_puts_it() {
+    let mut test = Test::new([0.0, 1.2, 0.0]);
+    test.run(30, 6, &json!({ "z": -1 }), |_| false);
+    let there = [-10.0, 1.2, -10.0];
+    test.server
+        .world_mut()
+        .teleport(test.own, there, [0.0, 0.0, 0.0, 1.0]);
+    test.run(60, 6, &Value::Null, |_| false);
+    assert!(distance(test.place(), there) < 1.0);
+    let own = test.page.predictor(test.own).unwrap();
+    assert!(distance(own.place().0, test.place()) < 0.001);
+}
+
+#[test]
+fn takes_late_inputs_only_for_a_while() {
+    let walk = |delay: u32| {
+        let mut test = Test::new([-10.0, 1.2, 0.0]);
+        for tick in 0..120 {
+            // From the first moment on, so that it is one who predicts.
+            if tick == 0 {
+                test.send(0, 1, 0.0);
+            } else if tick % 6 == 0 && tick >= delay {
+                test.send(tick - delay + 1, 6, 1.0);
+            }
+            test.server.tick();
+        }
+        (test.place()[0] + 10.0, test.stats().0)
+    };
+    let (in_time, lost) = walk(12);
+    assert!(in_time > 7.0 && lost == 0, "{in_time} m, {lost} lost");
+    let (too_late, lost) = walk(30);
+    assert!(too_late < 0.5 && lost > 60, "{too_late} m, {lost} lost");
+}
+
+#[test]
+fn nobody_gets_more_steps_than_time_has_passed() {
+    let mut test = Test::new([-15.0, 1.2, 0.0]);
+    for tick in 0..60 {
+        // All at once, repeated, and far ahead.
+        test.send(tick, 1000, 1.0);
+        test.send(tick, 30, 1.0);
+        test.server.tick();
+    }
+    let way = test.place()[0] + 15.0;
+    assert!(way <= 5.0 + 0.01, "{way} m in a second");
+}
