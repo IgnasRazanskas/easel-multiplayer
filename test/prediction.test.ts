@@ -2,7 +2,7 @@
 import { Application, NullGraphicsDevice, Vec3, type Entity } from 'playcanvas';
 import { afterEach, beforeEach, expect, it, vi, type MockInstance } from 'vitest';
 import { MovementCode } from '../movement-code.js';
-import { decodePacket, encodeMessage, encodeTransforms } from '../network-protocol.js';
+import { ANSWER, decodePacket, encodeMessage, encodeTransforms } from '../network-protocol.js';
 import type { Network, NetworkObject } from '../index.js';
 import { buildMovement, canBuild } from './build-movement.js';
 import { bodyOf, FakeGame, type SceneObject } from './fake-game';
@@ -127,8 +127,8 @@ async function join(predicted: string | undefined): Promise<NetworkObject> {
   game.addScene(objects, undefined, SCENE);
   const joined = network.connect('ws://test');
   socket.onopen();
-  const about = { player: 1, sendRate: 20, scene: SCENE, time: 100, players: [] };
-  say({ t: 'welcome', ...about });
+  const about = { player: 1, sendRate: 20, precision: 0.0005, scene: SCENE, time: 100 };
+  say({ t: 'welcome', ...about, players: [] });
   const place = { position: [0, 1, 0], rotation: [0, 0, 0, 1], scale: [1, 1, 1] };
   const object = { id: 7, prefab: PLAYER, owner: 1, authority: 'server', ...place, vars: {} };
   say({ t: 'spawn', object: { ...object, predicted } });
@@ -166,6 +166,33 @@ it.runIf(canBuild)('moves an own character at once, and tells the server how', a
   expect(own.isPredicted).toBe(false);
   expect(errors).not.toHaveBeenCalled();
 });
+
+it.runIf(canBuild)(
+  'tells what was corrected, but not that it began at a rounded place',
+  async () => {
+    const moved = vi.spyOn(MovementCode.prototype, 'receive');
+    const answer = (metres: number): void => {
+      moved.mockReturnValueOnce(metres);
+      socket.onmessage({ data: new Uint8Array([ANSWER, 7, ...new Array<number>(51).fill(0)]) });
+    };
+    const own = await join(await codeOfServer());
+    const told: number[] = [];
+    own.on('corrected', (metres: number) => told.push(metres));
+    answerPing();
+    await until(() => own.isPredicted);
+    for (const metres of [0.004, 0.0005, 0.003]) answer(metres);
+    expect(told).toEqual([0.003]);
+
+    // It begins again, and lost a step.
+    say({ t: 'owner', id: 7, owner: 2 });
+    frame();
+    say({ t: 'owner', id: 7, owner: 1 });
+    await until(() => own.isPredicted);
+    for (const metres of [0.08, 0.004]) answer(metres);
+    expect(told).toEqual([0.003, 0.08, 0.004]);
+    expect(errors).not.toHaveBeenCalled();
+  },
+);
 
 it.runIf(canBuild)('counts a key that was pressed for less than a step', async () => {
   const own = await join(await codeOfServer());

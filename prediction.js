@@ -7,6 +7,11 @@ const STEP = 1 / 60;
 const MAX_DELAY = 0.25;
 /** Smaller corrections in metres are not told. */
 const NOTABLE = 0.001;
+/**
+ * Also these, in the first answer. A game begins at a rounded place, and what stands there trembles a bit
+ * differently until it hears the exact one. A lost step is far more than that.
+ */
+const NOTABLE_AT_FIRST = 0.02;
 
 /** Inputs go out this often. Each packet has all that were not answered yet. */
 const STEPS_PER_PACKET = 2;
@@ -71,7 +76,11 @@ export class Prediction {
   receive(packet, id) {
     if (!this.code) return;
     const moved = this.try(() => this.code.receive(packet));
-    if (moved > NOTABLE) this.items.get(id)?.source.object?.fire('corrected', moved);
+    const item = this.items.get(id);
+    if (!item) return;
+    const least = item.isAnswered ? NOTABLE : NOTABLE_AT_FIRST + this.network.precision;
+    item.isAnswered = true;
+    if (moved > least) item.source.object?.fire('corrected', moved);
   }
 
   /** Before the objects of others are put where they were. */
@@ -319,8 +328,11 @@ export class Prediction {
   async add(id, source) {
     if (this.items.has(id)) return;
     const { turn, code } = this;
-    /** @typedef {{ source: object, isIn: boolean, isPredicted: boolean, isPath: boolean, isRefused: boolean }} Item */
-    const item = { source, isIn: false, isPredicted: false, isPath: false, isRefused: false };
+    /** @typedef {{ source: object, isIn: boolean, isPredicted: boolean, isAnswered: boolean, isPath: boolean, isRefused: boolean }} Item */
+    const item = {
+      ...{ source, isIn: false, isPredicted: false, isAnswered: false },
+      ...{ isPath: false, isRefused: false },
+    };
     this.items.set(id, item);
     try {
       item.data = source.data ?? this.describe(id, source);
@@ -366,6 +378,7 @@ export class Prediction {
       }
       if (!predicts) return;
       item.isPredicted = true;
+      item.isAnswered = false;
       source.object.setPredicted(true);
       const state = this.states.get(source.object);
       if (state) this.code.setState(id, state);

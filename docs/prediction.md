@@ -177,6 +177,9 @@ Fields with `@predicted` elsewhere:
 | `isGrounded`        | Whether it stands on something, for animations. Only known while it is predicted                             |
 | Event `corrected`   | The server came to something else. Its argument is by how many metres. Small ones are normal and not visible |
 
+`corrected` does not fire for less than 1 mm. The first time after `isPredicted` became true, it also does not fire for less than 2 cm: the
+game begins where it last heard that the character is, which is a rounded place.
+
 The server knows nothing of what is only in the game of one player. So everything that a character can bump into has to be in the scene that
 the server runs, or be spawned by it. Objects without a Network Object that move, are added by scripts or have a Dynamic Rigidbody do not stop it.
 
