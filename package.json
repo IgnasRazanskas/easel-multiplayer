@@ -22,7 +22,13 @@
       "build",
       "ai"
     ],
-    "prepare": "prepare.mjs"
+    "prepare": "prepare.mjs",
+    "scriptTags": [
+      "synced",
+      "server",
+      "all",
+      "owner"
+    ]
   },
   "scripts": {
     "test": "vitest run",

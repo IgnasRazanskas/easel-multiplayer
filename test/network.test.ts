@@ -1,7 +1,12 @@
 // @vitest-environment jsdom
-import { Application, NullGraphicsDevice, Quat, Script, type Entity } from 'playcanvas';
+import { Application, NullGraphicsDevice, Quat, Script, Vec3, type Entity } from 'playcanvas';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import type { Network, NetworkObject, NetworkObjectScope } from '../index.js';
+import {
+  NetworkScript,
+  type Network,
+  type NetworkObject,
+  type NetworkObjectScope,
+} from '../index.js';
 import {
   decodePacket,
   encodeMessage,
@@ -190,6 +195,56 @@ it('joins, and tells scripts who owns a spawned prefab before they start', async
   // Only this player's own body is simulated here.
   expect(bodyOf(network.find(7)!).remote).toBe(false);
   expect(bodyOf(network.find(8)!).remote).toBe(true);
+});
+
+it('calls the rules of a server, and shows what they decide', async () => {
+  const said: unknown[] = [];
+  class Chair extends NetworkScript {
+    static override scriptName = 'chair';
+    static scriptTags = [
+      { name: 'sitter', kind: 'field', tags: { synced: '' } },
+      { name: 'guest', kind: 'field', tags: { synced: '' } },
+      { name: 'sit', kind: 'function', tags: { server: '' }, parameters: [{ name: 'at' }] },
+      { name: 'sat', kind: 'function', tags: { all: '' }, parameters: [{ name: 'who' }] },
+    ];
+    sitter = 0;
+    guest: Entity | null = null;
+    sit(_at: Vec3): void {
+      said.push('the rule');
+    }
+    sat(who: Entity): void {
+      said.push(`${who?.name} sat`);
+    }
+    serverUpdate(): void {
+      said.push('the rule');
+    }
+    sitterChanged(sitter: number, old?: number): void {
+      said.push([sitter, old]);
+    }
+  }
+  app.scripts.add(Chair);
+  app.start();
+  game.addScene([object('Chair', { type: 'network-object' }, { type: 'script:chair' })]);
+  const socket = await join(
+    spawned(3, { scene: 'Chair', vars: { 'chair.sitter': 2 } }),
+    playerOf(7, 1),
+  );
+  tick(1);
+  const { chair } = network.find(3)!.script as unknown as { chair: Chair };
+  expect(said).toEqual([
+    [0, undefined],
+    [2, 0],
+  ]);
+
+  chair.sit(new Vec3(1, 2, 3));
+  expect(socket.last('rpc')).toMatchObject({
+    ...{ id: 3, name: 'chair.sit', to: 'server', args: [{ $v3: [1, 2, 3] }] },
+  });
+  socket.say({ t: 'vars', id: 3, vars: { 'chair.guest': { $e: 7 }, 'chair.sitter': 2 } });
+  expect(chair.guest).toBe(network.find(7));
+  const sat = { t: 'rpc', id: 3, name: 'chair.sat', args: [{ $e: 7 }] };
+  socket.say({ ...sat, from: 0 }, { ...sat, from: 2 }); // the second is of a modified game
+  expect(said.slice(2)).toEqual(['Player sat']);
 });
 
 it('sends what it owns, with a few repeats once it stops', async () => {

@@ -21,7 +21,9 @@ export function setup(app, game) {
   game.addComponent('easel-net:walk', { add: (_, data) => data });
 
   const scenes = new WeakSet();
-  game.onEntities(({ kind, path, root, objects, entities }) => {
+  game.onEntities((added) => {
+    const { kind, path, root, objects, entities } = added;
+    network.rules.add(added);
     if (kind === 'prefab') {
       if (path && root.network && !root.network.isSpawned) {
         network.prediction.addLocal(root.network, { prefab: path });

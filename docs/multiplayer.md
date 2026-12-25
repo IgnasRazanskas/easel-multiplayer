@@ -16,6 +16,9 @@ Four things make a game multiplayer:
 3. Scripts use [`entity.network`](#in-scripts) for who owns an object, its variables and calls.
 4. A menu or script calls [`app.network.connect()`](#connecting) or [`host()`](#hosting-in-the-game).
 
+What decides something for everyone, such as who gets a chair, is written once in a normal script and also works in games
+that are played alone: see [Scripts with rules](scripts.md).
+
 A character can react at once and still be decided by the server: see [Predicted movement](prediction.md).
 
 Other packages can build on this one and bring [code for the server](server-code.md) with them, such as an inventory.
@@ -121,19 +124,20 @@ export class Player extends Script {
 }
 ```
 
-| Of `entity.network`         | Meaning                                                                                            |
-| --------------------------- | -------------------------------------------------------------------------------------------------- |
-| `isOwner`                   | Whether the object belongs to this player. Also true offline. Use it for input and cameras         |
-| `hasAuthority`              | Whether this game moves it and sets its variables: offline, or its owner with authority **Owner**  |
-| `isSpawned`                 | Whether the server knows it                                                                        |
-| `id`, `owner`               | The number of the object, and the id of the player it belongs to. 0 for none                       |
-| `vars`                      | Its variables, by name. Only read them                                                             |
-| `set(name, value)`          | Sets a variable, or several with `set({ health: 90, armor: 5 })`. Needs `hasAuthority`             |
-| `call(name, args, to)`      | Calls code elsewhere ([Calls](#calls))                                                             |
-| `scope(name)`               | The variables and calls of a package ([Names of packages](#names-of-packages))                     |
-| `sendInput(data)`           | Tells the server what the owner holds down ([Input](#input-for-the-server))                        |
-| `teleport()`                | After putting the entity somewhere else at once, so that others do not see it slide there          |
-| `isPredicted`, `isGrounded` | Whether this game [predicts](prediction.md#in-scripts) it, and whether it stands on something then |
+| Of `entity.network`            | Meaning                                                                                                                                                   |
+| ------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `isOwner`                      | Whether the object belongs to this player. Also true offline, unless [rules](scripts.md#playing-alone) decide who owns what. Use it for input and cameras |
+| `hasAuthority`                 | Whether this game moves it and sets its variables: offline, or its owner with authority **Owner**                                                         |
+| `isSpawned`                    | Whether the server knows it                                                                                                                               |
+| `id`, `owner`                  | The number of the object, and the id of the player it belongs to. 0 for none                                                                              |
+| `vars`                         | Its variables, by name. Only read them                                                                                                                    |
+| `set(name, value)`             | Sets a variable, or several with `set({ health: 90, armor: 5 })`. Needs `hasAuthority`                                                                    |
+| `call(name, args, to)`         | Calls code elsewhere ([Calls](#calls))                                                                                                                    |
+| `scope(name)`                  | The variables and calls of a package ([Names of packages](#names-of-packages))                                                                            |
+| `sendInput(data)`              | Tells the server what the owner holds down ([Input](#input-for-the-server))                                                                               |
+| `teleport(position, rotation)` | Puts it somewhere else at once, so that others do not see it slide there. Without a position, after you moved it                                          |
+| `input`                        | What was given to `sendInput`, or null                                                                                                                    |
+| `isPredicted`, `isGrounded`    | Whether this game [predicts](prediction.md#in-scripts) it, and whether it stands on something then                                                        |
 
 Its events are listened to with `entity.network.on(name, callback)`:
 
@@ -170,7 +174,8 @@ Only the owner of an object with authority **Owner** can call `'all'`, `'others'
 server drops those of others. `app.network.call(name, args)` calls the game itself on the server, for
 what is not about one object, such as a chat message.
 
-Offline, `'all'` and `'owner'` call the scripts of this game, and `call` returns `false` for the rest.
+Offline, `'all'` and `'owner'` call the scripts of this game, and `call` returns `false` for the rest. The rules of a
+[script](scripts.md) are called offline too.
 
 ### Names of packages
 
@@ -214,6 +219,7 @@ try {
 | `connect(address, options)` | Joins a server. Resolves when all its objects are there. Options: `name` (`"Player"`) and `data` (null), which the server and all players get |
 | `host(options)`             | Starts a server on this computer and joins it ([Hosting in the game](#hosting-in-the-game))                                                   |
 | `disconnect()`              | Leaves. Spawned prefabs go away. For the host, the server ends                                                                                |
+| `playAlone(options)`        | Starts the [rules](scripts.md#playing-alone) anew without a server, for a player with this `name` and `data`                                  |
 | `state`                     | `'offline'`, `'connecting'` or `'online'`. `isOnline` is true for the last                                                                    |
 | `playerId`, `players`       | This player's id, and a `Map` of all players by id: `{ id, name, data }`                                                                      |
 | `call(name, args)`          | Calls the game on the server                                                                                                                  |

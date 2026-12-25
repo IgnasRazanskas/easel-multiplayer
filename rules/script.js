@@ -1,0 +1,131 @@
+import { Entity, Script } from 'playcanvas';
+import { HALF, marksOf, nameOf, newProblems, prepare } from './marks.js';
+import { hasEntities, pack, unpack } from './values.js';
+
+/**
+ * A script with rules. In games it is a normal script, which shows what the rules decide. The rules run in
+ * the server, or in the game of someone who plays alone: see `docs/multiplayer.md`.
+ */
+export class NetworkScript extends Script {
+  /** The player whose call runs now. Null in games, and if another rule called it. */
+  caller = null;
+}
+
+/** What a script is while it runs in a game. */
+class GameHalf {
+  constructor(network, object, name) {
+    Object.assign(this, { network, object, name });
+  }
+
+  call(script, own, to, name, args) {
+    if (to !== 'server') return own.apply(script, args);
+    const packed = args.map((value) => pack(value, idOf));
+    if (!this.object.call(`${this.name}.${name}`, packed)) {
+      const why =
+        this.network.state === 'offline'
+          ? 'the rules do not know this object. Only a rule can spawn it for everyone'
+          : 'the game is not connected yet';
+      console.warn(`“${name}” of ${this.where} did nothing, because ${why}.`);
+    }
+    return undefined;
+  }
+
+  get where() {
+    return `the script “${this.name}” on “${this.object.entity.name}”`;
+  }
+
+  /** What the game shows can go wrong without anything else going wrong. */
+  try(what, action) {
+    try {
+      const result = action();
+      if (typeof result?.catch === 'function') result.catch((error) => this.report(what, error));
+    } catch (error) {
+      this.report(what, error);
+    }
+  }
+
+  report(what, error) {
+    console.error(`“${what}” of ${this.where} has an error:`, error);
+  }
+}
+
+function idOf(value) {
+  if (!(value instanceof Entity)) return undefined;
+  if (value.network?.id) return value.network.id;
+  throw new Error(`“${value.name}” has no Network Object component, so rules do not know it.`);
+}
+
+/** Lets a script of a game hear of its rules. Before it starts. */
+export function connectScript(script, object) {
+  const type = script.constructor;
+  const name = nameOf(type);
+  const { synced, calls } = marksOf(type);
+  for (const problem of newProblems(type)) console.error(`The script “${name}”: ${problem}`);
+  prepare(type);
+  const { network } = object;
+  const half = new GameHalf(network, object, name);
+  script[HALF] = half;
+  const entityOf = (id) => network.find(id);
+
+  const fields = new Map();
+  for (const key of synced) fields.set(key, syncField(half, script, key, entityOf));
+  for (const [key, { to }] of calls) {
+    if (to === 'server') continue;
+    object.on(`rpc:${name}.${key}`, (args, from) => {
+      if (from !== 0) return; // of a modified game, and not of the rules
+      half.try(key, () => script[key](...(unpack(args, entityOf) ?? [])));
+    });
+  }
+
+  const takeAll = () => {
+    for (const [key, field] of fields) field.take(object.vars[`${name}.${key}`]);
+  };
+  object.on('spawn', takeAll);
+  takeAll();
+  // Each script has its own `postInitialize`, and forgets to call that of the class it extends.
+  const own = script.postInitialize;
+  script.postInitialize = () => {
+    own?.call(script);
+    for (const field of fields.values()) field.start();
+  };
+}
+
+/** Makes a field of a script one that only its rules can change. */
+function syncField(half, script, key, entityOf) {
+  const first = pack(script[key], () => null);
+  let value = script[key];
+  let packed = first;
+  let text = JSON.stringify(first);
+  /** Its entities can be there later than the value. */
+  let isLoose = false;
+  let isStarted = false;
+  const read = () => (isLoose ? unpack(packed, entityOf) : value);
+  Object.defineProperty(script, key, {
+    ...{ configurable: true, enumerable: true, get: read },
+    set() {
+      console.error(
+        `Only rules can change “${key}” of ${half.where}. Do it in a function with @server, or leave out its @synced if every game has its own.`,
+      );
+    },
+  });
+  const tell = (old) => {
+    const handler = script[`${key}Changed`];
+    if (typeof handler === 'function') {
+      half.try(`${key}Changed`, () => handler.call(script, read(), old));
+    }
+  };
+  const take = (next = first) => {
+    const nextText = JSON.stringify(next);
+    if (nextText === text) return;
+    const old = read();
+    [packed, text, isLoose] = [next, nextText, hasEntities(next)];
+    value = unpack(next, entityOf);
+    if (isStarted) tell(old);
+  };
+  half.object.on(`var:${half.name}.${key}`, take);
+  const start = () => {
+    isStarted = true;
+    tell(undefined);
+  };
+  return { take, start };
+}

@@ -1,0 +1,100 @@
+/** Where a script keeps which side of the game it is on. A symbol, so no field of a script is in its way. */
+export const HALF = Symbol('half');
+
+const known = new WeakMap();
+const checked = new WeakSet();
+const wrapped = new WeakMap();
+const MARKS = ['synced', 'server', 'all', 'owner'];
+/** What runs by itself, and where. */
+const BY_THEMSELVES = new Map([
+  ...['initialize', 'postInitialize', 'update', 'postUpdate', 'fixedUpdate', 'swap'].map((name) => [
+    name,
+    'in games',
+  ]),
+  ...['serverStart', 'serverUpdate', 'serverStop', 'serverOwnerChanged'].map((name) => [
+    name,
+    'on the server',
+  ]),
+  ...['playerJoined', 'playerLeft'].map((name) => [name, 'on the server']),
+]);
+
+/** The name that scenes and other scripts use, as PlayCanvas takes it. */
+export const nameOf = (type) =>
+  type.scriptName ?? type.__name ?? type.name.replace(/^[A-Z]/, (first) => first.toLowerCase());
+
+/**
+ * What the comments of a script say with `@synced`, `@server`, `@all` and `@owner`, also in the classes
+ * that it extends. Easel writes that into the classes, see `easel.scriptTags` in its docs.
+ *
+ * @returns {{
+ *   synced: string[],
+ *   calls: Map<string, { to: 'server' | 'all' | 'owner', isForAnyone: boolean, parameters: object[] }>,
+ *   problems: string[],
+ * }}
+ */
+export function marksOf(type) {
+  if (known.has(type)) return known.get(type);
+  const marks = { synced: [], calls: new Map(), problems: [] };
+  const chain = [];
+  for (let one = type; one?.prototype; one = Object.getPrototypeOf(one)) chain.unshift(one);
+  for (const one of chain) {
+    if (Object.hasOwn(one, 'scriptTags')) for (const member of one.scriptTags) add(marks, member);
+  }
+  if (!Object.hasOwn(type, 'scriptTags')) {
+    marks.problems.push(
+      'Easel did not read its comments, so nothing in it is synced or called. The script has to be in src/scripts, with its class at the top level of the file. In an older game, “Get What It Needs…” in the Package Manager updates easel-packages.mjs.',
+    );
+  }
+  known.set(type, marks);
+  return marks;
+}
+
+function add({ synced, calls, problems }, { name, kind, static: isStatic, tags, parameters }) {
+  const own = MARKS.filter((mark) => mark in tags);
+  if (own.length === 0) return; // tags of other packages
+  const [mark] = own;
+  const wanted = mark === 'synced' ? 'field' : 'function';
+  if (own.length > 1) {
+    problems.push(`“${name}” has @${own.join(' and @')}, but can only have one of them.`);
+  } else if (kind !== wanted || isStatic || name.startsWith('#')) {
+    problems.push(
+      `@${mark} belongs above a ${wanted} that is not static or private, but is above “${name}”.`,
+    );
+  } else if (BY_THEMSELVES.has(name)) {
+    const where = BY_THEMSELVES.get(name);
+    const instead = name === 'update' ? ' Rules have serverUpdate(dt) for that.' : '';
+    problems.push(`“${name}” runs by itself ${where}, so it cannot be @${mark}.${instead}`);
+  } else if (mark === 'synced') {
+    if (!synced.includes(name)) synced.push(name);
+  } else {
+    calls.set(name, { to: mark, isForAnyone: /^anyone\b/.test(tags[mark]), parameters });
+  }
+}
+
+/** The problems of a class, only the first time that somebody asks. */
+export function newProblems(type) {
+  if (checked.has(type)) return [];
+  checked.add(type);
+  return marksOf(type).problems;
+}
+
+/** Lets the marked functions of a class ask {@link HALF} what a call of them does. */
+export function prepare(type) {
+  const { calls } = marksOf(type);
+  for (let { prototype } = type; prototype; prototype = Object.getPrototypeOf(prototype)) {
+    if (!wrapped.has(prototype)) wrapped.set(prototype, new Set());
+    const done = wrapped.get(prototype);
+    for (const [name, { to }] of calls) {
+      if (!Object.hasOwn(prototype, name) || done.has(name)) continue;
+      done.add(name);
+      const own = prototype[name];
+      prototype[name] = function (...args) {
+        const half = this[HALF];
+        if (half) return half.call(this, own, to, name, args);
+        throw new Error(
+          `The script “${nameOf(this.constructor)}” has no rules on this object. Add the script and a Network Object component to it in Easel, not from code.`,
+        );
+      };
+    }
+  }
+}

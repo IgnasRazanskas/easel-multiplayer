@@ -8,6 +8,9 @@ import {
 } from './network-protocol.js';
 import { networkSettings } from './network-settings.js';
 import { Prediction } from './prediction.js';
+import { LocalRules } from './rules/local.js';
+
+export { NetworkScript } from './rules/script.js';
 
 /** What the server listens on unless it is told otherwise. */
 const SERVER_PORT = 7777;
@@ -24,6 +27,13 @@ const TIMEOUT = 10;
 
 /** The network of an app, which `game/index.js` gives it before any script runs. */
 export const initNetwork = (app) => app.network;
+
+/** For what only the rules of a script can do. */
+const onlyRules = (name) => () => {
+  throw new Error(
+    `Only rules can use ${name}: call it in a function with @server, or in serverStart, serverUpdate and playerJoined of a NetworkScript.`,
+  );
+};
 
 const same = (a, b) => a === b || JSON.stringify(a) === JSON.stringify(b);
 
@@ -125,8 +135,9 @@ export class NetworkObject extends EventHandler {
     this.shown = null;
     /** Variables that were set here and not sent yet. */
     this.changes = {};
-    this.input = null;
-    /** For prediction: what the player holds down, and what was pressed since the last step. */
+    /** What the server was told that the player holds down. */
+    this.sentInput = null;
+    /** What the player holds down, and what was pressed since the last step of a prediction. */
     this.held = this.pressed = null;
     this.sent = null;
     this.jumped = false;
@@ -139,19 +150,24 @@ export class NetworkObject extends EventHandler {
     return scopeOf(this, name, () => new NetworkObjectScope(this.network, this, name));
   }
 
-  /** Whether it belongs to this player. Also true offline, so the same scripts work there. */
+  /** Whether someone else decides about it: a server, or the rules of a game that is played alone. */
+  get hasRules() {
+    return this.isSpawned || this.network.rules.isActive;
+  }
+
+  /** Whether it belongs to this player. Also true offline without rules, so the same scripts work there. */
   get isOwner() {
-    return !this.isSpawned || (this.owner !== 0 && this.owner === this.network.playerId);
+    return !this.hasRules || (this.owner !== 0 && this.owner === this.network.playerId);
   }
 
   /** Whether this game decides where it is and what its variables are. */
   get hasAuthority() {
-    return !this.isSpawned || (this.authority === 'owner' && this.isOwner);
+    return !this.hasRules || (this.authority === 'owner' && this.isOwner);
   }
 
   /** Whether it follows what the server says. Its physics body does not simulate then. */
   get isRemote() {
-    return !this.hasAuthority;
+    return this.isSpawned && !this.hasAuthority;
   }
 
   /** Sets one variable, or several with an object. Only with authority. */
@@ -187,7 +203,8 @@ export class NetworkObject extends EventHandler {
       this.flushVars(); // so what was set before arrives before
       return this.network.send({ t: 'rpc', id: this.id, name, args, to });
     }
-    if (to === 'server' || to === 'others') return false;
+    if (to === 'server') return this.network.rules.call(this, name, args);
+    if (to === 'others') return false;
     this.receive(name, args, 0);
     return true;
   }
@@ -199,14 +216,29 @@ export class NetworkObject extends EventHandler {
   sendInput(data) {
     if (!this.isOwner) return;
     if (this.settings.movement) this.network.prediction.hold(this, data);
-    if (!this.isSpawned) return;
-    const { input } = this;
-    if (input && same(input.data, data)) return;
-    this.input = { seq: (input?.seq ?? 0) + 1, data, until: this.network.now() + REFRESH };
+    if (!this.isSpawned) {
+      this.held = data;
+      return;
+    }
+    const { sentInput } = this;
+    if (sentInput && same(sentInput.data, data)) return;
+    this.sentInput = { seq: (sentInput?.seq ?? 0) + 1, data, until: this.network.now() + REFRESH };
   }
 
-  /** Call after putting it somewhere else at once, so that others do not see it slide there. */
-  teleport() {
+  /** What was given to {@link sendInput}. */
+  get input() {
+    return this.held;
+  }
+
+  setOwner = onlyRules('entity.network.setOwner');
+
+  /**
+   * Puts it somewhere at once, so that others do not see it slide there. Without a position, it is there
+   * already.
+   */
+  teleport(position, rotation) {
+    if (position) this.entity.setPosition(position);
+    if (rotation) this.entity.setRotation(rotation);
     this.jumped = true;
     this.entity.physics?.teleport();
     if (!this.isSpawned) this.network.prediction.teleport(this);
@@ -219,7 +251,7 @@ export class NetworkObject extends EventHandler {
     Object.assign(this, { id, owner, vars: { ...vars }, isSpawned: true });
     this.authority = authority ?? this.settings.authority;
     this.changes = {};
-    this.input = this.held = this.pressed = this.sent = this.shown = null;
+    this.sentInput = this.held = this.pressed = this.sent = this.shown = null;
     this.snapshots = [];
     entity.setPosition(...position);
     entity.setRotation(...rotation);
@@ -251,11 +283,11 @@ export class NetworkObject extends EventHandler {
     this.wasHidden = false;
   }
 
-  setOwner(owner) {
+  changeOwner(owner) {
     const old = this.owner;
     const wasRemote = this.isRemote;
     this.owner = owner;
-    this.input = this.held = this.pressed = null;
+    this.sentInput = this.held = this.pressed = null;
     if (wasRemote !== this.isRemote) {
       this.sent = this.shown = null;
       this.changes = {};
@@ -274,9 +306,10 @@ export class NetworkObject extends EventHandler {
     this.isPredicted = isPredicted;
     this.isGrounded = false;
     // Without prediction, the server has to hear of it in the other way again.
-    const { input } = this;
-    if (!isPredicted && input) {
-      this.input = { ...input, seq: input.seq + 1, until: this.network.now() + REFRESH };
+    const { sentInput } = this;
+    if (!isPredicted && sentInput) {
+      const until = this.network.now() + REFRESH;
+      this.sentInput = { ...sentInput, seq: sentInput.seq + 1, until };
     }
     this.updateBody();
   }
@@ -310,10 +343,11 @@ export class NetworkObject extends EventHandler {
   }
 
   flushInput(now) {
-    const { input } = this;
+    const { sentInput } = this;
     // For a while after it changed, because one packet can get lost.
-    if (!input || now > input.until || this.isPredicted) return;
-    this.network.send({ t: 'input', id: this.id, seq: input.seq, data: input.data }, QUICK);
+    if (!sentInput || now > sentInput.until || this.isPredicted) return;
+    const { seq, data } = sentInput;
+    this.network.send({ t: 'input', id: this.id, seq, data }, QUICK);
   }
 
   pose() {
@@ -448,6 +482,8 @@ export class Network extends EventHandler {
     /** Whether the server said yet what time it is, and how far it is. */
     this.isTimed = false;
     this.prediction = new Prediction(this);
+    /** What decides if this game is played alone. */
+    this.rules = new LocalRules(this, game);
     this.nextSend = this.nextInput = this.nextPing = 0;
     this.scopes = new Map();
     app.on('update', this.update, this);
@@ -464,6 +500,7 @@ export class Network extends EventHandler {
 
   /** The time of the server, in seconds since it started. */
   get time() {
+    if (this.rules.isActive) return this.rules.clock;
     return this.prediction.localTime ?? this.now() + this.offset;
   }
 
@@ -499,6 +536,7 @@ export class Network extends EventHandler {
   async host({ name, data, lan = false, relay = null, scene, maxPlayers } = {}) {
     this.disconnect();
     this.prediction.stop();
+    this.rules.stop();
     this.state = 'connecting';
     const control = this.openSocket(this.companion);
     control.binaryType = 'arraybuffer';
@@ -521,6 +559,15 @@ export class Network extends EventHandler {
       if (this.hosting === control) this.disconnect();
       throw error;
     }
+  }
+
+  /**
+   * Starts the game from its rules alone, without a server. That happens by itself if nothing connects, so this
+   * is for giving the player a name and `data`, or for starting again.
+   */
+  playAlone(options) {
+    this.disconnect();
+    this.rules.restart(options);
   }
 
   /** Leaves the game. What the server spawned goes away. */
@@ -550,8 +597,16 @@ export class Network extends EventHandler {
 
   /** The entity that the server gave a number. */
   find(id) {
-    return this.records.get(id)?.object?.entity ?? null;
+    return this.records.get(id)?.object?.entity ?? this.rules.find(id);
   }
+
+  spawn = onlyRules('app.network.spawn');
+  nextSpawnPoint = onlyRules('app.network.nextSpawnPoint');
+  findByName = onlyRules('app.network.findByName');
+  findScripts = onlyRules('app.network.findScripts');
+  tell = onlyRules('app.network.tell');
+  broadcast = onlyRules('app.network.broadcast');
+  kick = onlyRules('app.network.kick');
 
   // --- The connection --------------------------------------------------------------------------
 
@@ -565,6 +620,7 @@ export class Network extends EventHandler {
       const socket = this.openSocket(this.resolve(address));
       socket.binaryType = 'arraybuffer';
       this.prediction.stop();
+      this.rules.stop();
       this.state = 'connecting';
       const connection = { socket, resolve, reject };
       this.connection = connection;
@@ -609,6 +665,7 @@ export class Network extends EventHandler {
     this.serverPackages = [];
     connection?.reject(new Error(reason));
     if (state === 'online') this.fire('disconnected', reason);
+    this.rules.start(); // unless that led to another connection
   }
 
   send(message, kind) {
@@ -678,7 +735,7 @@ export class Network extends EventHandler {
     }
   }
 
-  spawn(data) {
+  addRecord(data) {
     const record = new SpawnRecord(data);
     this.records.set(data.id, record);
     this.prediction.onChange(record);
@@ -834,7 +891,7 @@ const HANDLERS = {
     network.players.delete(player);
     if (left) network.fire('playerleave', left);
   },
-  spawn: (network, { object }) => network.spawn(object),
+  spawn: (network, { object }) => network.addRecord(object),
   despawn(network, { id }) {
     const record = network.records.get(id);
     network.records.delete(id);
@@ -846,7 +903,7 @@ const HANDLERS = {
     if (!record) return;
     record.latest.owner = owner;
     network.prediction.onChange(record);
-    record.run((object) => object.setOwner(owner));
+    record.run((object) => object.changeOwner(owner));
   },
   /** Moves what this game has authority over, for example to respawn its player. */
   teleport: (network, { id, position, rotation }) =>

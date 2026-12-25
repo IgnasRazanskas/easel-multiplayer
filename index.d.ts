@@ -1,4 +1,4 @@
-import type { AppBase, Entity, EventHandle, EventHandler, Vec3 } from 'playcanvas';
+import type { AppBase, Entity, EventHandle, EventHandler, Quat, Script, Vec3 } from 'playcanvas';
 import type { NetworkSettings } from './network-settings.js';
 
 export interface NetworkPlayer {
@@ -66,6 +66,45 @@ export class NetworkObjectScope extends NetworkScope {
   override call(name: string, args?: unknown, to?: RpcTarget): boolean;
 }
 
+/**
+ * A script with rules, which run where everyone gets the same result: on the server, or in the game of someone
+ * who plays alone. The rest of it is a normal script, and runs in every game.
+ *
+ * Comments say where its members belong. `@synced` above a field: only rules change it, and all games see it.
+ * `@server` above a function: games call it, and it runs as a rule. `@all` and `@owner`: rules call it, and it
+ * runs in all games, or in that of the player who owns the object.
+ */
+export class NetworkScript extends Script {
+  /** The player who called the rule that runs now. Null in games, and if another rule called it. */
+  readonly caller: NetworkPlayer | null;
+}
+export interface NetworkScript {
+  /** A rule that runs once, when the object is there. */
+  serverStart?(): void | Promise<void>;
+  /** A rule that runs 60 times a second, before physics. */
+  serverUpdate?(dt: number): void;
+  /** A rule that runs when the object is destroyed. */
+  serverStop?(): void;
+  /** A rule for when the object belongs to another player. 0 is nobody. */
+  serverOwnerChanged?(owner: number, old: number): void;
+  /** A rule for when somebody joined. Someone who plays alone joins too. */
+  playerJoined?(player: NetworkPlayer): void;
+  /** A rule for when somebody left. Prefabs that they own go away after it. */
+  playerLeft?(player: NetworkPlayer): void;
+}
+
+/** What rules give `app.network.spawn`. */
+export interface SpawnOptions {
+  position?: Vec3;
+  rotation?: Quat;
+  /** Puts it where this is, such as an attribute with an empty object. */
+  at?: Entity;
+  /** The player it belongs to, or its id. Default: nobody. */
+  owner?: NetworkPlayer | number | null;
+  /** Values for the fields of its scripts with rules, by their names: `{ bullet: { damage: 5 } }`. */
+  scripts?: Record<string, Record<string, unknown>>;
+}
+
 /** The network side of an entity, at `entity.network`. */
 export class NetworkObject extends EventHandler {
   readonly id: number;
@@ -94,7 +133,12 @@ export class NetworkObject extends EventHandler {
   scope(name: string): NetworkObjectScope;
   /** What the player holds down, such as `{ x: 1, z: 0 }`. Predicted characters get it offline too. */
   sendInput(data: unknown): void;
-  teleport(): void;
+  /** What its owner gave `sendInput`, or null. */
+  readonly input: any;
+  /** Puts it somewhere at once, so that others do not see it slide there. */
+  teleport(position?: Vec3, rotation?: Quat): void;
+  /** Only for rules: gives it to a player, or to nobody with null. */
+  setOwner(player: NetworkPlayer | number | null): void;
 }
 
 /** What the network needs of the `game` that Easel gives a package. */
@@ -129,10 +173,32 @@ export class Network extends EventHandler {
   connect(address?: string, options?: JoinOptions): Promise<Network>;
   host(options?: HostOptions): Promise<HostedGame>;
   disconnect(): void;
+  /**
+   * Starts the rules anew without a server, for a player with this name and `data`. Without it, they start by
+   * themselves if nothing connects.
+   */
+  playAlone(options?: JoinOptions): void;
   call(name: string, args?: unknown): boolean;
   /** The calls of a package that are not about one object. */
   scope(name: string): NetworkScope;
   find(id: number): Entity | null;
+  /**
+   * Only for rules: creates a prefab in all games. Its scripts start after the function that spawned it.
+   * @param prefab Its path below `public/`, or an attribute of the type Entity that names a prefab.
+   */
+  spawn(prefab: string | Entity, options?: SpawnOptions): Entity;
+  /** Only for rules: takes turns between the objects of the scene with the tag `spawn-point`. */
+  nextSpawnPoint(): Entity;
+  /** Only for rules: the first networked object with a name, or null. */
+  findByName(name: string): Entity | null;
+  /** Only for rules: all scripts with rules that have a name, such as `chair`. */
+  findScripts<T extends NetworkScript = NetworkScript>(name: string): T[];
+  /** Only for rules: calls `app.network.on('rpc:<name>', …)` in the game of one player. */
+  tell(player: NetworkPlayer | number, name: string, args?: unknown): void;
+  /** Only for rules: the same in all games. */
+  broadcast(name: string, args?: unknown): void;
+  /** Only for rules: removes a player, whose game shows the reason. */
+  kick(player: NetworkPlayer | number, reason?: string): void;
   /** Tests replace this. */
   openSocket(url: string): WebSocket;
   /** This computer's clock, in seconds. Tests replace this. */
