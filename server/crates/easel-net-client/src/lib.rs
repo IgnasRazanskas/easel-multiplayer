@@ -21,6 +21,7 @@
 //! ```
 
 use easel_net::math::{Quat, Vec3};
+use easel_net::packed::unpack;
 use easel_net::packet::{channel_of, decode, encode, encode_quick, encode_transforms};
 use easel_net::websocket::WebSocketClient;
 use easel_net::{
@@ -139,6 +140,18 @@ impl Client {
                 ClientEvent::Received(packet) => match decode::<ServerMessage>(&packet) {
                     Ok(Packet::Message(message)) => self.read(message, &mut events),
                     Ok(Packet::Transforms { transforms, .. }) => self.follow(&transforms),
+                    Ok(Packet::Packed(packed)) => match unpack(&packed) {
+                        Ok(messages) => {
+                            for message in messages {
+                                self.read(message, &mut events);
+                            }
+                        }
+                        Err(error) => {
+                            let reason = format!("What the server sent cannot be read: {error}");
+                            self.transport.close(&reason);
+                            events.push(Event::Disconnected(reason));
+                        }
+                    },
                     // Bots do not predict, and may hear of what a newer server has.
                     Ok(Packet::Answer(_) | Packet::Inputs(_)) | Err(_) => {}
                 },

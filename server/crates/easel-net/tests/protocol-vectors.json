@@ -1,7 +1,7 @@
 {
-  "version": 1,
+  "version": 2,
   "client": [
-    { "t": "hello", "version": 1, "name": "Ada", "data": { "color": "red" } },
+    { "t": "hello", "version": 2, "name": "Ada", "data": { "color": "red" } },
     { "t": "rpc", "id": 7, "name": "fire", "args": [1, 2], "to": "server" },
     { "t": "vars", "id": 7, "vars": { "health": 90 } },
     { "t": "input", "id": 7, "seq": 3, "data": { "x": 1.5 } },
@@ -10,7 +10,7 @@
   "server": [
     {
       "t": "welcome",
-      "version": 1,
+      "version": 2,
       "player": 1,
       "tickRate": 60,
       "sendRate": 20,
@@ -20,7 +20,7 @@
     },
     {
       "t": "welcome",
-      "version": 1,
+      "version": 2,
       "player": 2,
       "tickRate": 60,
       "sendRate": 20,
@@ -73,6 +73,13 @@
       { "id": 258, "position": [0, 0, 0], "scale": [2, 2, 2], "teleport": true }
     ],
     "hex": "02000000000000f83f020007000000030000803f000000c00000003f0000000000000000000000000000803f020100000d000000000000000000000000000000400000004000000040"
+  },
+  "packed": {
+    "messages": [
+      { "t": "despawn", "id": 7 },
+      { "t": "owner", "id": 8, "owner": 2 }
+    ],
+    "hex": "06789c8bae562a51b2524a492d2e482ccf53d251ca4c51b232afd58108e797e7a51641052d74a05c2ba3da5800d7ac10c2"
   },
   "euler": [
     { "degrees": [90, 0, 0], "quaternion": [0.70710678, 0, 0, 0.70710678] },

@@ -4,6 +4,8 @@
 pub mod math;
 pub mod memory;
 pub mod message;
+#[cfg(feature = "compression")]
+pub mod packed;
 pub mod packet;
 pub mod transport;
 #[cfg(feature = "websocket")]
@@ -20,7 +22,7 @@ pub use transport::{
 };
 
 /// Both sides have to speak the same version.
-pub const PROTOCOL_VERSION: u32 = 1;
+pub const PROTOCOL_VERSION: u32 = 2;
 
 /// Names a player. 0 is the server.
 pub type PlayerId = u32;

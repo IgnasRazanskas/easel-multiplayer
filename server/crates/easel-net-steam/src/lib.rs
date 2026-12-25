@@ -14,8 +14,8 @@ use std::thread;
 use std::time::Duration;
 use steamworks::networking_sockets::{ListenSocket, NetConnection};
 use steamworks::networking_types::{
-    AppNetConnectionEnd, ListenSocketEvent, NetConnectionEnd, NetworkingConnectionState,
-    NetworkingIdentity, SendFlags,
+    AppNetConnectionEnd, ListenSocketEvent, NetConnectionEnd, NetworkingConfigEntry,
+    NetworkingConfigValue, NetworkingConnectionState, NetworkingIdentity, SendFlags,
 };
 use steamworks::{Client, SteamId};
 
@@ -25,6 +25,9 @@ const PORT: i32 = 0;
 const CALLBACK_TIME: Duration = Duration::from_millis(5);
 /// Packets taken from one connection at once, so that no connection keeps the others waiting.
 const MAX_AT_ONCE: usize = 256;
+/// Bytes that can wait for a player. Steam loses what is more, and has only 512 kB if nobody asks, which a
+/// player who joins a large game can fill at once.
+const MAX_BEHIND: i32 = 8 * 1024 * 1024;
 
 /// The connection of this program to Steam.
 pub struct Steam {
@@ -63,10 +66,12 @@ impl Drop for Steam {
 
 impl Relay for Steam {
     fn host(&mut self) -> Result<Box<dyn ServerTransport>> {
+        let room = NetworkingConfigValue::SendBufferSize;
+        let room = NetworkingConfigEntry::new_int32(room, MAX_BEHIND);
         let listener = self
             .client
             .networking_sockets()
-            .create_listen_socket_p2p(PORT, [])
+            .create_listen_socket_p2p(PORT, [room])
             .map_err(|_| "Steam cannot host. Another game of this player may do so already.")?;
         let address = format!("{SCHEME}{}", self.client.user().steam_id().raw());
         // "Join Game" in the friends list of Steam starts the game of a friend with this.

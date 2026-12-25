@@ -1,8 +1,9 @@
 //! `src/main/play/runtime/network.test.ts` of Easel reads the same file.
 
 use easel_net::math::from_euler;
-use easel_net::packet::{decode, encode, encode_transforms, Packet};
-use easel_net::{ClientMessage, ServerMessage, Transform, Value, PROTOCOL_VERSION};
+use easel_net::packed::{encode_packed, unpack};
+use easel_net::packet::{channel_of, decode, encode, encode_transforms, Packet};
+use easel_net::{json, Channel, ClientMessage, ServerMessage, Transform, Value, PROTOCOL_VERSION};
 use serde::de::DeserializeOwned;
 use serde::Serialize;
 
@@ -31,14 +32,69 @@ fn reads_and_writes_the_messages_of_games() {
     check::<ServerMessage>(&vectors["server"]);
 }
 
+fn bytes_of(hex: &Value) -> Vec<u8> {
+    let hex = hex.as_str().unwrap();
+    let bytes = (0..hex.len()).step_by(2);
+    let bytes = bytes.map(|at| u8::from_str_radix(&hex[at..at + 2], 16).unwrap());
+    bytes.collect()
+}
+
+/// What is still compressed in a packet.
+fn packed_in(packet: &[u8]) -> Vec<u8> {
+    match decode::<ServerMessage>(packet).unwrap() {
+        Packet::Packed(packed) => packed,
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn unpacks_many_messages() {
+    let vectors = vectors();
+    let packed = packed_in(&bytes_of(&vectors["packed"]["hex"]));
+    let messages: Vec<Value> = unpack(&packed).unwrap();
+    assert_eq!(Value::from(messages), vectors["packed"]["messages"]);
+    for length in 0..packed.len() {
+        assert!(unpack::<Value>(&packed[..length]).is_err());
+    }
+}
+
+#[test]
+fn packs_as_much_as_any_transport_takes() {
+    // Numbers without any order, which hardly get smaller.
+    let mut random = 1_u64;
+    let mut next = || {
+        random = random.wrapping_mul(0x5851_f42d_4c95_7f2d).wrapping_add(1);
+        random >> 8
+    };
+    let messages: Vec<Value> = (0..4000)
+        .map(|id| json!({ "id": id, "numbers": [next(), next(), next(), next(), next()] }))
+        .collect();
+    let packets = encode_packed(&messages);
+    assert!(packets.len() > 1);
+    let mut read: Vec<Value> = Vec::new();
+    for packet in &packets {
+        assert!(packet.len() <= 256 * 1024, "{} bytes", packet.len());
+        assert_eq!(channel_of(packet), Channel::Reliable);
+        read.extend(unpack(&packed_in(packet)).unwrap());
+    }
+    assert_eq!(read, messages);
+    assert!(encode_packed::<Value>(&[]).is_empty());
+}
+
+#[test]
+fn does_not_unpack_without_end() {
+    let small = encode_packed(&["a".repeat(15 << 20)]);
+    assert!(unpack::<String>(&packed_in(&small[0])).is_ok());
+    let bomb = encode_packed(&["a".repeat(17 << 20)]);
+    assert!(bomb[0].len() < 100_000, "It looks harmless");
+    let problem = unpack::<String>(&packed_in(&bomb[0])).unwrap_err();
+    assert!(problem.contains("too much"), "{problem}");
+}
+
 #[test]
 fn packs_transforms_like_games_do() {
     let vectors = vectors();
-    let hex = vectors["transforms"]["hex"].as_str().unwrap();
-    let bytes: Vec<u8> = (0..hex.len())
-        .step_by(2)
-        .map(|at| u8::from_str_radix(&hex[at..at + 2], 16).unwrap())
-        .collect();
+    let bytes = bytes_of(&vectors["transforms"]["hex"]);
     let transforms = [
         Transform {
             id: 7,

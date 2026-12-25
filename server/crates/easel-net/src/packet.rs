@@ -20,6 +20,8 @@ pub const QUICK: u8 = 3;
 pub const ANSWER: u8 = 4;
 /// What a player held down in the last steps, for a predicted character.
 pub const INPUTS: u8 = 5;
+/// Many messages at once, which arrive and in order. See `packed.rs`.
+pub const PACKED: u8 = 6;
 
 /// Small enough to not be split up on the way.
 const MAX_TRANSFORMS_SIZE: usize = 1150;
@@ -48,6 +50,8 @@ pub enum Packet<M> {
     Transforms { time: f64, transforms: Vec<Transform> },
     Answer(Answer),
     Inputs(Inputs),
+    /// Many messages, still compressed. Only servers send them, and nobody else's are unpacked.
+    Packed(Vec<u8>),
 }
 
 /// How a predicted character was before a step, with all inputs until then.
@@ -126,7 +130,7 @@ fn read_inputs(bytes: &[u8]) -> Option<Inputs> {
 /// How a packet has to travel. Transports only see bytes, so they ask for it here.
 pub fn channel_of(packet: &[u8]) -> Channel {
     match packet.first() {
-        Some(&MESSAGE) => Channel::Reliable,
+        Some(&MESSAGE | &PACKED) => Channel::Reliable,
         _ => Channel::Unreliable,
     }
 }
@@ -230,6 +234,7 @@ pub fn decode<M: DeserializeOwned>(packet: &[u8]) -> Result<Packet<M>, String> {
             let inputs = read_inputs(&packet[1..]).map(Packet::Inputs);
             inputs.ok_or_else(|| "The packet is cut off".to_string())
         }
+        Some(&PACKED) => Ok(Packet::Packed(packet[1..].to_vec())),
         Some(kind) => Err(format!("Unknown packet {kind}")),
         None => Err("The packet is empty".to_string()),
     }

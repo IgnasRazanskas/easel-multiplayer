@@ -503,11 +503,11 @@ a game that already runs.
 Every player gets every networked object, wherever it is. These numbers are from one test on a fast desktop processor, with 50 bots
 and about 4,000 networked objects on a flat map, most of them at rest:
 
-- Each player gets about **180 kB a second**. A player who joins gets about 1 MB at once.
+- Each player gets about **180 kB a second**. A player who joins gets about 160 kB at once: everything that is there, compressed. The server packs
+  that on the side, so nobody else notices, also if all 50 join in the same moment.
 - The server needs about a third of its time, and no tick takes longer than it may. Objects at rest take turns to be sent again, in case a
   packet got lost: after about a second, and then twice as long each time, up to 16 seconds.
-- **Over Steam**, a player who joins a game with more than about **2,000** networked objects can miss some of them: Steam refuses more than 512 kB that
-  wait to be sent, and the server does not send them again.
+- **Over Steam**, so many objects were not tried. 8 MB can wait for a player there, and Steam loses what is more.
 
 What the game costs in a browser with so many objects was not measured. So only give a Network Object to what changes and what all have to see the
 same: scenery needs none, and a Collider without one is an obstacle on the server too.

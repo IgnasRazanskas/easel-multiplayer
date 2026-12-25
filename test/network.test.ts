@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { deflateSync } from 'node:zlib';
 import { Application, NullGraphicsDevice, Quat, Script, Vec3, type Entity } from 'playcanvas';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import {
@@ -11,6 +12,8 @@ import {
   decodePacket,
   encodeMessage,
   encodeTransforms,
+  PACKED,
+  unpackMessages,
   type NetworkTransform,
 } from '../network-protocol.js';
 import vectors from '../server/crates/easel-net/tests/protocol-vectors.json';
@@ -170,6 +173,65 @@ it('reads and writes the same packets as the Rust crates', () => {
   expect(packets.flatMap((p) => decodePacket(p).transforms)).toEqual(many);
 });
 
+/** Many messages in one packet, as a server sends them to someone who joins. */
+const pack = (messages: unknown): Uint8Array =>
+  Buffer.concat([Buffer.from([PACKED]), deflateSync(JSON.stringify(messages))]);
+
+it('unpacks what was there, and lets what comes after it wait', async () => {
+  const bytes = (hex: string): Uint8Array =>
+    Uint8Array.from(hex.match(/../g)!.map((byte) => parseInt(byte, 16)));
+  const { packed } = decodePacket(bytes(vectors.packed.hex));
+  expect(await unpackMessages(packed!)).toEqual(vectors.packed.messages);
+
+  const joined = network.connect('ws://test');
+  const socket = sockets.at(-1)!;
+  socket.open();
+  socket.say(welcome);
+  socket.onmessage!({ data: pack([playerOf(7, 1), playerOf(8, 2)]) });
+  socket.onmessage!({ data: pack([playerOf(9, 0)]) });
+  // At once, before anything is unpacked.
+  socket.say({ t: 'vars', id: 7, vars: { health: 5 } }, { t: 'despawn', id: 8 });
+  socket.move(101, { id: 9, position: [4, 0, 0], rotation: [0, 0, 0, 1] });
+  socket.say({ t: 'ready' });
+  const known = (): number[] => [7, 8, 9].filter((id) => network.find(id));
+  expect(known()).toEqual([]);
+  await joined;
+  expect(known()).toEqual([7, 9]);
+  expect(network.find(7)!.network!.vars).toEqual({ health: 5 });
+  clock += 10;
+  tick();
+  expect(network.find(9)!.getPosition().x).toBe(4);
+});
+
+it('leaves a server whose packets are broken, or have no end', async () => {
+  const problem = async (data: Uint8Array): Promise<string> => {
+    const joined = network.connect('ws://test');
+    const socket = sockets.at(-1)!;
+    socket.open();
+    socket.say(welcome);
+    socket.onmessage!({ data });
+    const { message } = await joined.then(
+      () => new Error('It joined'),
+      (error: Error) => error,
+    );
+    expect(network.state).toBe('offline');
+    return message;
+  };
+  expect(await problem(pack([]).subarray(0, 5))).toContain('cannot be read');
+  expect(await problem(pack('a'.repeat(17 << 20)))).toContain('too much');
+
+  // Leaving while something is unpacked leaves nothing behind.
+  const joined = network.connect('ws://test');
+  const socket = sockets.at(-1)!;
+  socket.open();
+  socket.say(welcome);
+  socket.onmessage!({ data: pack([playerOf(7, 1)]) });
+  network.disconnect();
+  await expect(joined).rejects.toThrow('Disconnected');
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  expect(network.find(7)).toBeFalsy();
+});
+
 it('joins, and tells scripts who owns a spawned prefab before they start', async () => {
   const onConnected = vi.fn();
   network.on('connected', onConnected);
@@ -179,7 +241,7 @@ it('joins, and tells scripts who owns a spawned prefab before they start', async
     t: 'join',
     player: { id: 2, name: 'Bob', data: null },
   });
-  expect(socket.sent[0]).toEqual({ t: 'hello', version: 1, name: 'Player', data: null });
+  expect(socket.sent[0]).toEqual({ t: 'hello', version: 2, name: 'Player', data: null });
   expect(onConnected).toHaveBeenCalledOnce();
   expect(network.playerId).toBe(1);
   expect([...network.players.keys()]).toEqual([1, 2]);

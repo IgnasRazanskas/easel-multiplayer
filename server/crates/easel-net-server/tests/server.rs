@@ -1,7 +1,7 @@
 //! Runs whole games in memory: a server, and clients that join it.
 
 use easel_net::memory::{MemoryNetwork, MemoryServer};
-use easel_net::packet::{decode, encode};
+use easel_net::packet::{channel_of, decode, encode};
 use easel_net::{
     Channel, ClientEvent, ClientTransport, Packet, PeerId, ServerEvent, ServerMessage,
     ServerTransport, PROTOCOL_VERSION,
@@ -109,6 +109,17 @@ impl Project {
         );
     }
 
+    /// A scene with nothing but objects that stay where they are.
+    fn fill_with_rocks(&self, count: usize) {
+        let rocks = (0..count).map(|i| {
+            json!({ "id": format!("rock-{i}"), "name": "Rock", "parent": null, "components": [
+                { "type": "transform", "position": [i, 0, 0] }, { "type": "network-object" }
+            ] })
+        });
+        let rocks: Vec<Value> = rocks.collect();
+        self.write("scenes/Main.scene.json", json!({ "name": "Main", "objects": rocks }));
+    }
+
     fn server(&self) -> (Server, MemoryNetwork) {
         let (transport, network) = MemoryNetwork::create();
         (self.server_with(transport), network)
@@ -140,6 +151,16 @@ fn join(server: &mut Server, network: &MemoryNetwork, name: &str) -> (Client, Ve
     server.tick();
     let events = client.poll();
     (client, events)
+}
+
+/// The first packet of a game that joins without a [`Client`].
+fn hello(name: &str) -> Vec<u8> {
+    encode(&json!({ "t": "hello", "version": PROTOCOL_VERSION, "name": name }))
+}
+
+fn is_ready(event: &ClientEvent) -> bool {
+    matches!(event, ClientEvent::Received(packet)
+        if matches!(decode(packet), Ok(Packet::Message(ServerMessage::Ready))))
 }
 
 fn ticks(server: &mut Server, count: usize) {
@@ -335,23 +356,63 @@ fn hands_over_all_packets_of_a_tick_at_once() {
 }
 
 #[test]
-fn lets_objects_at_rest_take_turns() {
-    let project = Project::new("rest");
-    let object = |i: usize| {
-        json!({ "id": format!("rock-{i}"), "name": "Rock", "parent": null, "components": [
-            { "type": "transform", "position": [i, 0, 0] }, { "type": "network-object" }
-        ] })
-    };
-    let rocks: Vec<Value> = (0..200).map(object).collect();
-    project.write("scenes/Main.scene.json", json!({ "name": "Main", "objects": rocks }));
+fn packs_what_is_there_while_the_game_goes_on() {
+    let project = Project::new("packed");
+    project.fill_with_rocks(3000);
     let (mut server, network) = project.server();
     let mut game = network.connect();
-    game.send(
-        Channel::Reliable,
-        &encode(&json!({ "t": "hello", "version": PROTOCOL_VERSION, "name": "Ada" })),
-    );
+    game.send(Channel::Reliable, &hello("Ada"));
+    let mut client = Client::new(Box::new(network.connect()), "Bob", Value::Null);
+    client.poll();
+    ticks(&mut server, 2); // each of them has their turn
+    // While that is packed, or after it.
+    let (first, second) = (server.world().objects()[0], server.world().objects()[1]);
+    server.world_mut().set_var(first, "health", 5);
+    server.world_mut().despawn(second);
+
+    let (mut packets, mut events) = (Vec::new(), Vec::new());
+    for _ in 0..1000 {
+        server.tick();
+        game.poll(&mut packets);
+        events.extend(client.poll());
+        if events.contains(&Event::Ready) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert!(events.contains(&Event::Ready));
+    ticks(&mut server, 4);
+    client.poll();
+    assert_eq!(client.objects().count(), 3000 - 1 + 2, "with two players");
+    assert_eq!(client.object(first).unwrap().vars["health"], 5);
+    assert!(client.object(second).is_none());
+
+    // Without what moves, which is sent to everybody.
+    let sizes = packets.iter().filter_map(|event| match event {
+        ClientEvent::Received(packet) => {
+            (channel_of(packet) == Channel::Reliable).then_some(packet.len())
+        }
+        _ => None,
+    });
+    let sizes: Vec<usize> = sizes.collect();
+    let (count, bytes) = (sizes.len(), sizes.iter().sum::<usize>());
+    assert!(count < 20 && bytes < 100_000, "{count} packets, {bytes} bytes");
+}
+
+#[test]
+fn lets_objects_at_rest_take_turns() {
+    let project = Project::new("rest");
+    project.fill_with_rocks(200);
+    let (mut server, network) = project.server();
+    let mut game = network.connect();
+    game.send(Channel::Reliable, &hello("Ada"));
     ticks(&mut server, 60);
-    game.poll(&mut Vec::new());
+    // Those that are there are packed on another thread.
+    let mut events = Vec::new();
+    while !events.iter().any(is_ready) {
+        server.tick();
+        game.poll(&mut events);
+    }
 
     let mut times: HashMap<ObjectId, usize> = HashMap::new();
     for _ in 0..40 * 60 {

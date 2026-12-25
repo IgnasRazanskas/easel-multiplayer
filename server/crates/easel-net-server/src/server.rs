@@ -1,10 +1,12 @@
+use crate::packer::Packer;
+use easel_net::packed::encode_packed;
 use easel_net::packet::{channel_of, decode, encode, encode_answer, encode_quick, encode_transforms};
 use easel_net::{
     ClientMessage, Error, Packet, PeerId, PlayerId, PlayerInfo, ServerEvent, ServerMessage,
     ServerTransport, Transform, Value, PROTOCOL_VERSION,
 };
 use easel_net_core::{Audience, Code, Config, Simulation, World, STEP, TICK_RATE};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -15,6 +17,8 @@ const MAX_BEHIND: Duration = Duration::from_millis(250);
 /// How long the last messages get when the server ends.
 const CLOSE_TIME: Duration = Duration::from_millis(300);
 const MAX_NAME: usize = 32;
+/// Up to this many objects are packed at once for a player who joins. That takes less than a millisecond.
+const FEW: usize = 100;
 
 /// A connection: which transport it came over, and its name there.
 type Link = (usize, PeerId);
@@ -22,6 +26,16 @@ type Link = (usize, PeerId);
 struct Connection {
     since: Instant,
     player: Option<PlayerId>,
+    /// Packets for a player who joins, while what was there before them is packed.
+    waiting: Option<Vec<Vec<u8>>>,
+}
+
+/// What somebody says who wants to join.
+struct Hello {
+    link: Link,
+    version: u32,
+    name: String,
+    data: Value,
 }
 
 /// One running game. It does nothing between calls of [`Server::tick`].
@@ -30,6 +44,9 @@ pub struct Server {
     transports: Vec<Box<dyn ServerTransport>>,
     connections: HashMap<Link, Connection>,
     links: BTreeMap<PlayerId, Link>,
+    /// Those who want to join, the first at the front.
+    arriving: VecDeque<Hello>,
+    packer: Packer<Link>,
     last_player: PlayerId,
     max_players: usize,
     send_rate: u32,
@@ -47,6 +64,8 @@ impl Server {
             transports,
             connections: HashMap::new(),
             links: BTreeMap::new(),
+            arriving: VecDeque::new(),
+            packer: Packer::new(),
             last_player: 0,
             max_players: config.max_players,
             send_rate: config.send_rate.clamp(1, TICK_RATE),
@@ -86,6 +105,7 @@ impl Server {
 
     /// Goes on by 1/60 of a second.
     pub fn tick(&mut self) {
+        self.send_packed();
         self.receive();
         self.simulation.tick();
 
@@ -138,12 +158,20 @@ impl Server {
                         let connection = Connection {
                             since: Instant::now(),
                             player: None,
+                            waiting: None,
                         };
                         self.connections.insert((index, peer), connection);
                     }
                     ServerEvent::Received(peer, packet) => self.read((index, peer), &packet),
                     ServerEvent::Disconnected(peer) => self.leave((index, peer)),
                 }
+            }
+        }
+        // Only one in each tick, because a copy of thousands of objects takes a while too.
+        if let Some(hello) = self.arriving.pop_front() {
+            let link = hello.link;
+            if let Err(reason) = self.join(hello) {
+                self.reject(link, &reason);
             }
         }
         let is_late = |c: &Connection| c.player.is_none() && c.since.elapsed() > HELLO_TIME;
@@ -177,11 +205,12 @@ impl Server {
                     data,
                 },
                 None,
-            ) => {
-                if let Err(reason) = self.join(link, version, &name, data) {
-                    self.reject(link, &reason);
-                }
-            }
+            ) => self.arriving.push_back(Hello {
+                link,
+                version,
+                name,
+                data,
+            }),
             (ClientMessage::Ping { time }, Some(_)) => {
                 let server = self.world().time();
                 self.send(link, &encode_quick(&ServerMessage::Pong { time, server }));
@@ -191,7 +220,17 @@ impl Server {
         }
     }
 
-    fn join(&mut self, link: Link, version: u32, name: &str, data: Value) -> Result<(), String> {
+    fn join(&mut self, hello: Hello) -> Result<(), String> {
+        let Hello {
+            link,
+            version,
+            name,
+            data,
+        } = hello;
+        // They may have left since, or said hello twice.
+        if self.connections.get(&link).map_or(true, |c| c.player.is_some()) {
+            return Ok(());
+        }
         if version != PROTOCOL_VERSION {
             return Err(format!(
                 "The game speaks version {version} of the network protocol, and the server version {PROTOCOL_VERSION}."
@@ -230,11 +269,18 @@ impl Server {
             packages: self.simulation.packages(),
         };
         self.send(link, &encode(&welcome));
-        for message in self.simulation.spawn_messages() {
-            self.send(link, &encode(&message));
+        let messages = self.simulation.spawn_messages();
+        let has_few = messages.len() <= FEW;
+        if has_few {
+            for packet in encode_packed(&messages) {
+                self.send(link, &packet);
+            }
+        } else {
+            self.packer.pack(link, messages);
         }
         if let Some(connection) = self.connections.get_mut(&link) {
             connection.player = Some(player);
+            connection.waiting = (!has_few).then(Vec::new);
         }
         self.links.insert(player, link);
         self.simulation.joined(player);
@@ -242,6 +288,19 @@ impl Server {
         self.flush();
         self.send(link, &encode(&ServerMessage::Ready));
         Ok(())
+    }
+
+    /// Sends those who joined what was there, and what they had to wait with since.
+    fn send_packed(&mut self) {
+        while let Some((link, packets)) = self.packer.take() {
+            let connection = self.connections.get_mut(&link); // they may have left
+            let waiting = connection.and_then(|connection| connection.waiting.take());
+            if let Some(waiting) = waiting {
+                for packet in packets.iter().chain(&waiting) {
+                    self.send(link, packet);
+                }
+            }
+        }
     }
 
     fn leave(&mut self, link: Link) {
@@ -256,6 +315,9 @@ impl Server {
 
     /// Ends a connection, whose game shows the reason.
     fn reject(&mut self, link: Link, reason: &str) {
+        if let Some(connection) = self.connections.get_mut(&link) {
+            connection.waiting = None; // nothing else matters now
+        }
         let reason = reason.to_string();
         let message = ServerMessage::Reject {
             reason: reason.clone(),
@@ -275,21 +337,21 @@ impl Server {
 
     // --- Sending ---------------------------------------------------------------------------------
 
-    fn send(&mut self, (transport, peer): Link, packet: &[u8]) {
-        self.transports[transport].send(peer, channel_of(packet), packet);
+    fn send(&mut self, link: Link, packet: &[u8]) {
+        send(&mut self.transports, &mut self.connections, link, packet);
     }
 
     fn flush(&mut self) {
         for (audience, message) in self.simulation.take_messages() {
             let packet = encode(&message);
-            for (&player, &(transport, peer)) in &self.links {
+            for (&player, &link) in &self.links {
                 let is_for_them = match audience {
                     Audience::All => true,
                     Audience::Except(other) => player != other,
                     Audience::One(other) => player == other,
                 };
                 if is_for_them {
-                    self.transports[transport].send(peer, channel_of(&packet), &packet);
+                    send(&mut self.transports, &mut self.connections, link, &packet);
                 }
             }
         }
@@ -304,13 +366,29 @@ impl Server {
             .partition(|&(from, _)| from == 0);
         let own: Vec<Transform> = own.into_iter().map(|(_, transform)| transform).collect();
         let own = encode_transforms(time, &own);
-        for (&player, &(transport, peer)) in &self.links {
+        for (&player, &link) in &self.links {
             // Who moves an object knows best where it is.
             let others = by_players.iter().filter(|&&(from, _)| from != player);
             let others: Vec<Transform> = others.map(|&(_, transform)| transform).collect();
             for packet in own.iter().chain(&encode_transforms(time, &others)) {
-                self.transports[transport].send(peer, channel_of(packet), packet);
+                send(&mut self.transports, &mut self.connections, link, packet);
             }
         }
+    }
+}
+
+/// Sends a packet, or keeps it for a game that has to get others before.
+fn send(
+    transports: &mut [Box<dyn ServerTransport>],
+    connections: &mut HashMap<Link, Connection>,
+    link: Link,
+    packet: &[u8],
+) {
+    let connection = connections.get_mut(&link);
+    if let Some(waiting) = connection.and_then(|connection| connection.waiting.as_mut()) {
+        waiting.push(packet.to_vec());
+    } else {
+        let (transport, peer) = link;
+        transports[transport].send(peer, channel_of(packet), packet);
     }
 }

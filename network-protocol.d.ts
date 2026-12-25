@@ -4,6 +4,7 @@ export const TRANSFORMS: 2;
 export const QUICK: 3;
 export const ANSWER: 4;
 export const INPUTS: 5;
+export const PACKED: 6;
 
 export interface NetworkTransform {
   id: number;
@@ -22,6 +23,8 @@ export interface Packet {
   /** The number of the predicted character that it is about. */
   answer?: number;
   inputs?: number;
+  /** Many messages, for {@link unpackMessages}. */
+  packed?: Uint8Array;
 }
 
 export function encodeMessage(message: object, kind?: number): Uint8Array<ArrayBuffer>;
@@ -30,3 +33,4 @@ export function encodeTransforms(
   transforms: readonly NetworkTransform[],
 ): Uint8Array<ArrayBuffer>[];
 export function decodePacket(data: ArrayBuffer | Uint8Array): Packet;
+export function unpackMessages(packed: Uint8Array): Promise<Record<string, unknown>[]>;

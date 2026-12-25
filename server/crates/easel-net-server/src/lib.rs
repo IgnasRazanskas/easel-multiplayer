@@ -26,6 +26,7 @@
 
 mod app;
 mod companion;
+mod packer;
 mod server;
 
 pub use app::App;

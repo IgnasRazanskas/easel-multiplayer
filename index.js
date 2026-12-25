@@ -5,6 +5,7 @@ import {
   encodeTransforms,
   PROTOCOL_VERSION,
   QUICK,
+  unpackMessages,
 } from './network-protocol.js';
 import { networkSettings } from './network-settings.js';
 import { Prediction } from './prediction.js';
@@ -485,6 +486,8 @@ export class Network extends EventHandler {
     this.prefabs = new Map();
     this.loading = new Set();
     this.waiting = [];
+    /** Packets that arrived while those before them are unpacked. Null if nothing is. */
+    this.unpacking = null;
     this.connection = null;
     this.hosting = null;
     this.offset = 0;
@@ -678,6 +681,7 @@ export class Network extends EventHandler {
     const { connection, hosting, state } = this;
     this.prediction.stop();
     Object.assign(this, { connection: null, hosting: null, state: 'offline', isTimed: false });
+    this.unpacking = null;
     clearTimeout(connection?.timer);
     connection?.socket.close();
     hosting?.close();
@@ -708,6 +712,10 @@ export class Network extends EventHandler {
   }
 
   receive(data) {
+    if (this.unpacking) {
+      this.unpacking.push(data);
+      return;
+    }
     let packet;
     try {
       packet = decodePacket(data);
@@ -715,9 +723,13 @@ export class Network extends EventHandler {
       console.error('Could not read a packet of the server:', error);
       return;
     }
-    const { message, time, transforms, answer } = packet;
+    const { message, packed, time, transforms, answer } = packet;
     if (message) {
-      if (Object.hasOwn(HANDLERS, message.t)) HANDLERS[message.t](this, message);
+      this.handle(message);
+      return;
+    }
+    if (packed) {
+      void this.unpack(packed);
       return;
     }
     this.prediction.receive(data instanceof Uint8Array ? data : new Uint8Array(data), answer);
@@ -728,6 +740,29 @@ export class Network extends EventHandler {
         if (object.isRemote) object.addSnapshot(time, transform);
       });
     }
+  }
+
+  handle(message) {
+    if (Object.hasOwn(HANDLERS, message.t)) HANDLERS[message.t](this, message);
+  }
+
+  /** What arrives meanwhile has to wait, because it can be about what is in there. */
+  async unpack(packed) {
+    const { connection } = this;
+    const isOver = () => this.connection !== connection;
+    const waiting = (this.unpacking = []);
+    let messages;
+    try {
+      messages = await unpackMessages(packed);
+    } catch (error) {
+      if (!isOver()) this.end(`What the server sent cannot be read: ${error.message}`);
+      return;
+    }
+    if (isOver()) return;
+    this.unpacking = null;
+    for (const message of messages) if (!isOver()) this.handle(message);
+    // One of these can be packed as well, and then the rest waits for that.
+    for (const data of waiting) if (!isOver()) this.receive(data);
   }
 
   // --- Objects ---------------------------------------------------------------------------------
