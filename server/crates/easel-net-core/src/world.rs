@@ -136,7 +136,10 @@ struct Object {
     input: Value,
     input_seq: u32,
     sent: Option<Sent>,
+    /// Whether it was put somewhere at once, which games do not know yet.
     jumped: bool,
+    /// The same, for the map of the next step.
+    jumps: bool,
     /// Until this time, what its owner says about where it is may be older than a teleport.
     deaf_until: f64,
 }
@@ -495,6 +498,7 @@ impl World {
             object.pose.position = position;
             object.pose.rotation = normalize_rotation(rotation).unwrap_or(NO_ROTATION);
             object.jumped = true;
+            object.jumps = true;
             object.put(true);
             let rotation = object.pose.rotation;
             if let Some(body) = object.body {
@@ -641,6 +645,7 @@ impl World {
                     input_seq: 0,
                     sent: None,
                     jumped: false,
+                    jumps: false,
                     deaf_until: 0.0,
                 };
                 self.objects.insert(self.last_id, object);
@@ -889,6 +894,7 @@ impl World {
             }
             if transform.teleport {
                 object.jumped = true;
+                object.jumps = true;
                 if let Some(body) = object.body {
                     let Pose {
                         position, rotation, ..
@@ -967,11 +973,13 @@ impl World {
         };
         let now = self.tick as Tick;
         let mut characters = Vec::new();
-        for (&id, object) in &self.objects {
+        for (&id, object) in &mut self.objects {
             if matches!(object.drive, Some(Drive::Character(_))) {
                 characters.push(id);
             } else {
-                map.set_known(id, now, (object.pose.position, object.pose.rotation));
+                let is_jump = std::mem::take(&mut object.jumps);
+                let place = (object.pose.position, object.pose.rotation);
+                map.set_known(id, now, place, is_jump);
             }
         }
         let mut pushes = Vec::new();
@@ -985,7 +993,7 @@ impl World {
                 let (position, rotation) = predicted.place();
                 object.pose.position = position;
                 object.pose.rotation = rotation;
-                map.set_known(id, now, (position, rotation));
+                map.set_known(id, now, (position, rotation), false); // nobody stands on it
             }
         }
         map.forget_before(now.saturating_sub(self.late_steps + 1));

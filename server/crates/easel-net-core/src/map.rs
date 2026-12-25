@@ -53,7 +53,7 @@ pub fn seconds(tick: Tick) -> f64 {
 /// Where a networked object was, is and will be.
 pub enum Track {
     /// Where it was since which step, as the server knows it.
-    Known(VecDeque<(Tick, Place)>),
+    Known(VecDeque<Known>),
     /// Where the server said it was, at which time in seconds. What comes after that is a guess.
     Seen(VecDeque<(f64, Place)>),
     /// Everyone can work out where it is.
@@ -64,9 +64,26 @@ pub enum Track {
     },
 }
 
+#[derive(Clone, Copy)]
+pub struct Known {
+    since: Tick,
+    place: Place,
+    /// It was put there at once, and did not move there.
+    is_jump: bool,
+}
+
 impl Track {
-    pub fn known(tick: Tick, place: Place) -> Self {
-        Self::Known([(tick, place)].into())
+    pub fn known(since: Tick, place: Place) -> Self {
+        Self::Known([Known { since, place, is_jump: false }].into())
+    }
+
+    /// Whether it was put somewhere else in the step that begins at a tick.
+    fn jumps(&self, tick: Tick) -> bool {
+        let Self::Known(places) = self else {
+            return false; // of what it saw jump, it forgot where that was before
+        };
+        let mut newest = places.iter().rev();
+        newest.any(|known| known.since == tick + 1 && known.is_jump)
     }
 
     /// Something that was there when the game first heard of it.
@@ -89,10 +106,10 @@ impl Track {
     fn at(&self, tick: Tick) -> Place {
         match self {
             Self::Known(places) => {
-                let before = places.iter().rev().find(|(since, _)| *since <= tick);
+                let before = places.iter().rev().find(|known| known.since <= tick);
                 before
                     .or(places.front())
-                    .map_or(([0.0; 3], NO_ROTATION), |(_, place)| *place)
+                    .map_or(([0.0; 3], NO_ROTATION), |known| known.place)
             }
             _ => self.at_time(seconds(tick)),
         }
@@ -349,7 +366,9 @@ impl Map {
     }
 
     /// The server says where an object is from a step on.
-    pub fn set_known(&mut self, id: ObjectId, tick: Tick, place: Place) {
+    ///
+    /// * `is_jump` - It did not move there, so it does not take along what stood on it.
+    pub fn set_known(&mut self, id: ObjectId, tick: Tick, place: Place, is_jump: bool) {
         let Some(Object {
             track: Track::Known(places),
             ..
@@ -357,13 +376,17 @@ impl Map {
         else {
             return;
         };
-        while places.back().is_some_and(|(since, _)| *since >= tick) {
+        while places.back().is_some_and(|known| known.since >= tick) {
             places.pop_back();
         }
-        if places.back().is_some_and(|(_, last)| *last == place) {
+        if places.back().is_some_and(|known| known.place == place) {
             return;
         }
-        places.push_back((tick, place));
+        places.push_back(Known {
+            since: tick,
+            place,
+            is_jump,
+        });
         self.sort(id);
     }
 
@@ -375,7 +398,7 @@ impl Map {
                 ..
             }) = self.objects.get_mut(&id)
             {
-                while places.get(1).is_some_and(|(since, _)| *since <= tick) {
+                while places.get(1).is_some_and(|known| known.since <= tick) {
                     places.pop_front();
                 }
             }
@@ -806,7 +829,7 @@ impl Mover<'_> {
             return;
         };
         let (from, to) = (object.track.at(self.tick), object.track.at(self.tick + 1));
-        if from == to {
+        if from == to || object.track.jumps(self.tick) {
             return;
         }
         let offset = rotate(inverse(from.1), sub(self.stand.position, from.0));

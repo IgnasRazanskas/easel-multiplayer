@@ -245,6 +245,19 @@ fn a_crate_never_gets_faster_than_who_pushes_it() {
 }
 
 #[test]
+fn stays_where_it_is_when_what_it_stands_on_is_put_elsewhere() {
+    let mut test = Test::new([3.0, 2.1, 0.0]);
+    let box_ = test.server.world().find("Crate").unwrap();
+    test.run(30, 6, &Value::Null, |_| false);
+    let there = [-10.0, 0.5, 10.0];
+    test.server
+        .world_mut()
+        .teleport(box_, there, [0.0, 0.0, 0.0, 1.0]);
+    test.run(60, 6, &Value::Null, |_| false);
+    assert!(distance(test.place(), [3.0, 1.0, 0.0]) < 0.1);
+}
+
+#[test]
 fn predicted_players_push_each_other_apart_and_are_no_walls() {
     let mut test = Test::new([0.0, 1.2, 0.0]);
     test.server.add_player(PlayerInfo {
