@@ -20,10 +20,12 @@ use easel_net::{
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 
-/// Objects at rest are sent this often too, in seconds, in case the last packet got lost.
+/// How often an object that stopped is sent again right after that, in case a packet got lost.
+const REPEATS: u32 = 3;
+/// Seconds until it is sent once more, for the same reason. It takes twice as long each time.
 const REFRESH: f64 = 1.0;
-/// How often an object that stopped is sent again, for the same reason.
-const REPEATS: i32 = 3;
+/// It does not take longer than this.
+const MAX_REFRESH: f64 = 16.0;
 /// Seconds that the game of an owner gets to answer a teleport.
 const TELEPORT_TIME: f64 = 1.0;
 static NULL: Value = Value::Null;
@@ -181,8 +183,10 @@ struct Sent {
     position: Vec3,
     rotation: Quat,
     scale: Vec3,
-    time: f64,
-    repeats: i32,
+    /// How often it was sent since it stopped.
+    repeats: u32,
+    /// When it is sent again if it does not move.
+    next: f64,
 }
 
 /// Everything in the game, and what game code changes it with. Players see each change.
@@ -1248,16 +1252,16 @@ impl Object {
                     || (settings.sync_scale && differs(&self.scale, &sent.scale))
             });
         let repeats = match &self.sent {
-            _ if is_moved => REPEATS,
-            Some(sent) if sent.repeats > 0 || now - sent.time >= REFRESH => sent.repeats - 1,
+            _ if is_moved => 0,
+            Some(sent) if now >= sent.next => sent.repeats + 1,
             _ => return None,
         };
         self.sent = Some(Sent {
             position,
             rotation,
             scale: self.scale,
-            time: now,
             repeats,
+            next: now + rest_time(id, repeats),
         });
         Some(Transform {
             id,
@@ -1269,7 +1273,20 @@ impl Object {
     }
 }
 
-/// Whether a position, rotation or scale differs enough to send it.
+/// Seconds until an object at rest is sent again. It is not the same for all, because many that stopped
+/// at once, or were there from the start, would keep one tick busy and leave the others empty.
+///
+/// * `repeats` - How often it was sent since it stopped.
+fn rest_time(id: ObjectId, repeats: u32) -> f64 {
+    let Some(rested) = repeats.checked_sub(REPEATS) else {
+        return 0.0;
+    };
+    let longest = (REFRESH * f64::from(1 << rested.min(16))).min(MAX_REFRESH);
+    // The golden ratio spreads numbers that follow each other evenly.
+    let turn = f64::from(id.wrapping_mul(0x9e37_79b9)) / f64::from(u32::MAX);
+    longest * (1.0 + turn) / 2.0
+}
+
 /// The object that a message is about.
 fn said_about(message: &ServerMessage) -> Option<ObjectId> {
     match message {
@@ -1329,6 +1346,7 @@ fn collect_texts<'a>(value: &'a Value, texts: &mut HashSet<&'a str>) {
     }
 }
 
+/// Whether a position, rotation or scale differs enough to send it.
 fn differs(a: &[f32], b: &[f32]) -> bool {
     a.iter().zip(b).any(|(a, b)| (a - b).abs() > 0.0001)
 }

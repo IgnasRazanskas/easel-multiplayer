@@ -245,7 +245,8 @@ on the `App`, and `Cargo.toml` the feature and dependency of a new server.
 - **Something for many games** is a package of its own, which [brings its server code](server-code.md) into each game.
 - **A new action** needs no new message: use calls and variables.
 - **Another way to connect** implements `ServerTransport` and `ClientTransport` of
-  `easel_net::transport`: a few functions that send and receive bytes. A `Relay` makes them. Add it
+  `easel_net::transport`: a few functions that send and receive bytes. The server calls `flush` after all packets of a tick, for
+  a transport that hands them over together. A `Relay` makes them. Add it
   with `.relay("epic", || …)`, and `host({ relay: 'epic' })` and `connect('epic://…')` work.
   `crates/easel-net-steam` is an example.
 - **A new message** is a variant in `crates/easel-net/src/message.rs`, handled in `simulation.rs` of `easel-net-core`

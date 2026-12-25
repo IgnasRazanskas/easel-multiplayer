@@ -34,6 +34,10 @@ pub trait ServerTransport {
     /// Sends a packet. Does nothing if the peer is gone.
     fn send(&mut self, peer: PeerId, channel: Channel, packet: &[u8]);
 
+    /// The server has sent all that it has for now. A transport may wait for this, to hand over many
+    /// packets at once.
+    fn flush(&mut self) {}
+
     /// Closes a connection once everything before it has been sent.
     fn disconnect(&mut self, peer: PeerId, reason: &str);
 

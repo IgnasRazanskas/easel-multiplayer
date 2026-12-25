@@ -503,9 +503,9 @@ a game that already runs.
 Every player gets every networked object, wherever it is. These numbers are from one test on a fast desktop processor, with 50 bots
 and about 4,000 networked objects on a flat map, most of them at rest:
 
-- Each player gets about **300 kB a second**. A player who joins gets about 1 MB at once.
-- The server needs less than half of its time. But all objects at rest are sent again once a second in the same tick, which then takes about
-  70 ms instead of 17, and each player who joins stops the game for about 100 ms. Players can see both as a short stutter.
+- Each player gets about **180 kB a second**. A player who joins gets about 1 MB at once.
+- The server needs about a third of its time, and no tick takes longer than it may. Objects at rest take turns to be sent again, in case a
+  packet got lost: after about a second, and then twice as long each time, up to 16 seconds.
 - **Over Steam**, a player who joins a game with more than about **2,000** networked objects can miss some of them: Steam refuses more than 512 kB that
   wait to be sent, and the server does not send them again.
 

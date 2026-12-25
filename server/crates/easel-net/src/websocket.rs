@@ -81,11 +81,18 @@ impl Socket {
     }
 
     pub fn send(&mut self, channel: Channel, packet: &[u8]) {
+        self.write(channel, packet);
+        self.flush();
+    }
+
+    /// Keeps a packet for the next [`Socket::flush`]. Handing over each alone takes the system longer
+    /// than all else.
+    fn write(&mut self, channel: Channel, packet: &[u8]) {
         if self.is_broken || (self.is_behind && channel == Channel::Unreliable) {
             return;
         }
         match self.inner.write(Message::binary(packet.to_vec())) {
-            Ok(()) => self.flush(),
+            Ok(()) => {}
             Err(error) if is_waiting(&error) => self.is_behind = true,
             Err(_) => self.is_broken = true,
         }
@@ -307,7 +314,13 @@ impl ServerTransport for WebSocketServer {
 
     fn send(&mut self, peer: PeerId, channel: Channel, packet: &[u8]) {
         if let Some(socket) = self.sockets.get_mut(&peer) {
-            socket.send(channel, packet);
+            socket.write(channel, packet);
+        }
+    }
+
+    fn flush(&mut self) {
+        for socket in self.sockets.values_mut() {
+            socket.flush();
         }
     }
 

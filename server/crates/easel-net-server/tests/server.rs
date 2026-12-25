@@ -1,9 +1,16 @@
 //! Runs whole games in memory: a server, and clients that join it.
 
-use easel_net::memory::MemoryNetwork;
+use easel_net::memory::{MemoryNetwork, MemoryServer};
+use easel_net::packet::{decode, encode};
+use easel_net::{
+    Channel, ClientEvent, ClientTransport, Packet, PeerId, ServerEvent, ServerMessage,
+    ServerTransport, PROTOCOL_VERSION,
+};
 use easel_net_client::{Client, Event, RpcTarget};
 use easel_net_server::{json, App, Behaviour, Config, Game, ObjectId, PlayerId, Server, Value, World};
+use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
 
 const PLAYER: &str = "prefabs/Player.prefab.json";
 
@@ -104,6 +111,10 @@ impl Project {
 
     fn server(&self) -> (Server, MemoryNetwork) {
         let (transport, network) = MemoryNetwork::create();
+        (self.server_with(transport), network)
+    }
+
+    fn server_with(&self, transport: impl ServerTransport + 'static) -> Server {
         let config = Config {
             public: self.0.clone(),
             player_prefab: Some(PLAYER.to_string()),
@@ -113,7 +124,7 @@ impl Project {
         let app = App::new(|| TestGame)
             .behaviour("crate", || Crate { health: 10 })
             .behaviour("driven", || Driven);
-        (app.server(&config, vec![Box::new(transport)]).unwrap(), network)
+        app.server(&config, vec![Box::new(transport)]).unwrap()
     }
 }
 
@@ -272,6 +283,99 @@ fn moves_objects_by_the_input_of_their_owner() {
     ada.poll();
     let x = ada.object(id).unwrap().position[0];
     assert!((x - 2.0).abs() < 0.2, "It is at {x}");
+}
+
+/// Writes down what a server does with its transport.
+struct Watched {
+    inner: MemoryServer,
+    done: Arc<Mutex<Vec<&'static str>>>,
+}
+
+impl ServerTransport for Watched {
+    fn poll(&mut self, events: &mut Vec<ServerEvent>) {
+        self.inner.poll(events);
+    }
+
+    fn send(&mut self, peer: PeerId, channel: Channel, packet: &[u8]) {
+        self.done.lock().unwrap().push("send");
+        self.inner.send(peer, channel, packet);
+    }
+
+    fn flush(&mut self) {
+        self.done.lock().unwrap().push("flush");
+    }
+
+    fn disconnect(&mut self, peer: PeerId, reason: &str) {
+        self.inner.disconnect(peer, reason);
+    }
+
+    fn addresses(&self) -> Vec<String> {
+        Vec::new()
+    }
+}
+
+#[test]
+fn hands_over_all_packets_of_a_tick_at_once() {
+    let project = Project::new("flush");
+    let (inner, network) = MemoryNetwork::create();
+    let done = Arc::default();
+    let transport = Watched {
+        inner,
+        done: Arc::clone(&done),
+    };
+    let mut server = project.server_with(transport);
+    let _players = [join(&mut server, &network, "Ada"), join(&mut server, &network, "Bob")];
+    done.lock().unwrap().clear();
+    // The crate falls, so there is something to send in some of them.
+    ticks(&mut server, 30);
+    let done = done.lock().unwrap();
+    assert!(done.iter().filter(|&&what| what == "send").count() > 10);
+    assert_eq!(done.iter().filter(|&&what| what == "flush").count(), 30);
+    assert_eq!(done.last(), Some(&"flush"));
+}
+
+#[test]
+fn lets_objects_at_rest_take_turns() {
+    let project = Project::new("rest");
+    let object = |i: usize| {
+        json!({ "id": format!("rock-{i}"), "name": "Rock", "parent": null, "components": [
+            { "type": "transform", "position": [i, 0, 0] }, { "type": "network-object" }
+        ] })
+    };
+    let rocks: Vec<Value> = (0..200).map(object).collect();
+    project.write("scenes/Main.scene.json", json!({ "name": "Main", "objects": rocks }));
+    let (mut server, network) = project.server();
+    let mut game = network.connect();
+    game.send(
+        Channel::Reliable,
+        &encode(&json!({ "t": "hello", "version": PROTOCOL_VERSION, "name": "Ada" })),
+    );
+    ticks(&mut server, 60);
+    game.poll(&mut Vec::new());
+
+    let mut times: HashMap<ObjectId, usize> = HashMap::new();
+    for _ in 0..40 * 60 {
+        server.tick();
+        let mut events = Vec::new();
+        game.poll(&mut events);
+        let mut at_once = 0;
+        for event in events {
+            let ClientEvent::Received(packet) = event else {
+                panic!("{event:?}");
+            };
+            if let Ok(Packet::Transforms { transforms, .. }) = decode::<ServerMessage>(&packet) {
+                at_once += transforms.len();
+                for transform in transforms {
+                    *times.entry(transform.id).or_default() += 1;
+                }
+            }
+        }
+        assert!(at_once <= 40, "{at_once} of 200 in one tick");
+    }
+    // Any packet can get lost, so each is sent now and then for as long as the game goes on.
+    assert_eq!(times.len(), 200);
+    let (least, most) = (times.values().min(), times.values().max());
+    assert!(least >= Some(&4) && most <= Some(&8), "{least:?} to {most:?} times");
 }
 
 #[test]

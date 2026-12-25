@@ -106,6 +106,9 @@ impl Server {
             self.flush();
         }
         self.kick();
+        for transport in &mut self.transports {
+            transport.flush();
+        }
     }
 
     /// Tells everyone why the game ends.
