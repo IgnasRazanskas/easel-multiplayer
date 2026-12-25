@@ -16,7 +16,8 @@ use easel_net::{
     Authority, ObjectId, PlayerId, PlayerInfo, Result, ServerMessage, SpawnData, Transform, Value,
     Vars,
 };
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::sync::Arc;
 
 /// Objects at rest are sent this often too, in seconds, in case the last packet got lost.
 const REFRESH: f64 = 1.0;
@@ -116,9 +117,21 @@ enum Drive {
     Path(Box<dyn Path>, Pose),
 }
 
+/// An object of a file that is not networked, such as an empty one that marks where something appears.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Place {
+    pub name: String,
+    /// The networked object that it is in and moves with. The rest is relative to that then.
+    pub inside: Option<ObjectId>,
+    pub position: Vec3,
+    pub rotation: Quat,
+}
+
 struct Object {
     source: Source,
     name: String,
+    /// What the scripts of the same file name in their attributes, by the ids there.
+    places: Arc<HashMap<String, Named>>,
     settings: NetworkObject,
     /// Those that packages add, by their types, with all of their fields.
     components: HashMap<String, Value>,
@@ -143,6 +156,14 @@ struct Object {
     jumps: bool,
     /// Until this time, what its owner says about where it is may be older than a teleport.
     deaf_until: f64,
+}
+
+/// A [`Place`] with the id of the networked object in the file.
+struct Named {
+    name: String,
+    inside: Option<String>,
+    position: Vec3,
+    rotation: Quat,
 }
 
 /// The body of a child of a networked object.
@@ -181,6 +202,8 @@ pub struct World {
     last_id: ObjectId,
     tick: u64,
     outbox: Vec<(Audience, ServerMessage)>,
+    /// What was spawned since the messages were taken.
+    unannounced: HashSet<ObjectId>,
     pub(crate) events: VecDeque<Event>,
     pub(crate) kicks: Vec<(PlayerId, String)>,
 }
@@ -209,6 +232,7 @@ impl World {
             last_id: 0,
             tick: 0,
             outbox: Vec::new(),
+            unannounced: HashSet::new(),
             events: VecDeque::new(),
             kicks: Vec::new(),
         };
@@ -371,6 +395,26 @@ impl World {
     pub fn scripts(&self, id: ObjectId) -> &Value {
         let object = self.objects.get(&id);
         object.map_or(&NULL, |object| &object.scripts)
+    }
+
+    /// What an attribute of a script on this object names, if that is not networked. None if there is no
+    /// such object, or what it was in is gone.
+    ///
+    /// * `file_id` - What the attribute has, the id of an object in the same scene or prefab.
+    pub fn place(&self, id: ObjectId, file_id: &str) -> Option<Place> {
+        let object = self.objects.get(&id)?;
+        let place = object.places.get(file_id)?;
+        let inside = match (&place.inside, &object.source) {
+            (None, _) => None,
+            (Some(_), Source::Prefab(_)) => Some(id),
+            (Some(other), Source::Scene(_)) => Some(self.scene_object(other)?),
+        };
+        Some(Place {
+            name: place.name.clone(),
+            inside,
+            position: place.position,
+            rotation: place.rotation,
+        })
     }
 
     /// The id that it has in the scene. None for what was spawned from a prefab.
@@ -637,6 +681,7 @@ impl World {
         let mut spawned = Vec::new();
         let mut bodies: HashMap<String, (Body, Pose)> = HashMap::new();
         let mut joints = Vec::new();
+        let places = Arc::new(places(&plan));
         for part in plan {
             let is_networked = part.network.is_some();
             if let Some(settings) = part.network.clone() {
@@ -647,6 +692,7 @@ impl World {
                 let object = Object {
                     source: source(&part.id),
                     name: part.name.clone(),
+                    places: places.clone(),
                     settings,
                     components: part.components,
                     scripts: part.scripts,
@@ -728,6 +774,7 @@ impl World {
             }
             self.events.push_back(Event::Spawned(id));
         }
+        self.unannounced.extend(&spawned);
         spawned.first().copied().unwrap_or(0)
     }
 
@@ -861,12 +908,19 @@ impl World {
     }
 
     fn send_changes(&mut self, id: ObjectId) {
+        let Some(object) = self.objects.get_mut(&id) else {
+            return;
+        };
+        if object.changes.is_empty() {
+            return;
+        }
+        if self.unannounced.contains(&id) && self.announce_with_changes(id) {
+            return;
+        }
         if let Some(object) = self.objects.get_mut(&id) {
-            if !object.changes.is_empty() {
-                let vars = std::mem::take(&mut object.changes);
-                self.outbox
-                    .push((Audience::All, ServerMessage::Vars { id, vars }));
-            }
+            let vars = std::mem::take(&mut object.changes);
+            self.outbox
+                .push((Audience::All, ServerMessage::Vars { id, vars }));
         }
     }
 
@@ -877,7 +931,26 @@ impl World {
     }
 
     pub(crate) fn take_outbox(&mut self) -> Vec<(Audience, ServerMessage)> {
+        for id in std::mem::take(&mut self.unannounced) {
+            self.announce_with_changes(id);
+        }
         std::mem::take(&mut self.outbox)
+    }
+
+    /// Adds what the code of a new object set to the message that spawns it, so that games do not see it
+    /// without that for a moment. Not if something else was said about it since, as that has to arrive in
+    /// order.
+    fn announce_with_changes(&mut self, id: ObjectId) -> bool {
+        let mut messages = self.outbox.iter_mut().rev().map(|(_, message)| message);
+        let last = messages.find(|message| said_about(message) == Some(id));
+        match (last, self.objects.get_mut(&id)) {
+            (Some(ServerMessage::Spawn { object: data }), Some(object)) => {
+                data.vars.clone_from(&object.vars);
+                object.changes.clear();
+                true
+            }
+            _ => false,
+        }
     }
 
     /// Whether a player moves an object and sets its variables.
@@ -1146,6 +1219,65 @@ impl Object {
 }
 
 /// Whether a position, rotation or scale differs enough to send it.
+/// The object that a message is about.
+fn said_about(message: &ServerMessage) -> Option<ObjectId> {
+    match message {
+        ServerMessage::Spawn { object } => Some(object.id),
+        ServerMessage::Despawn { id }
+        | ServerMessage::Owner { id, .. }
+        | ServerMessage::Teleport { id, .. }
+        | ServerMessage::Vars { id, .. }
+        | ServerMessage::Rpc { id, .. } => Some(*id),
+        _ => None,
+    }
+}
+
+/// What the scripts of a scene or prefab name in their attributes, apart from what is networked.
+fn places(plan: &[Planned]) -> HashMap<String, Named> {
+    let mut named = HashSet::new();
+    for part in plan {
+        collect_texts(&part.scripts, &mut named);
+    }
+    let parts: HashMap<&str, &Planned> = plan.iter().map(|part| (&*part.id, part)).collect();
+    let wanted = plan
+        .iter()
+        .filter(|part| part.network.is_none() && named.contains(&*part.id));
+    let places = wanted.map(|part| {
+        let Pose {
+            mut position,
+            mut rotation,
+            ..
+        } = part.pose;
+        let inside = part.inside.as_deref().and_then(|id| parts.get(id));
+        if let Some(object) = inside {
+            let back = inverse(object.pose.rotation);
+            position = rotate(back, sub(position, object.pose.position));
+            rotation = turn(back, rotation);
+        }
+        let place = Named {
+            name: part.name.clone(),
+            inside: part.inside.clone(),
+            position,
+            rotation,
+        };
+        (part.id.clone(), place)
+    });
+    places.collect()
+}
+
+fn collect_texts<'a>(value: &'a Value, texts: &mut HashSet<&'a str>) {
+    match value {
+        Value::String(text) => {
+            texts.insert(text);
+        }
+        Value::Array(values) => values.iter().for_each(|value| collect_texts(value, texts)),
+        Value::Object(fields) => fields
+            .values()
+            .for_each(|value| collect_texts(value, texts)),
+        _ => {}
+    }
+}
+
 fn differs(a: &[f32], b: &[f32]) -> bool {
     a.iter().zip(b).any(|(a, b)| (a - b).abs() > 0.0001)
 }

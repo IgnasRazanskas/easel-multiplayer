@@ -191,8 +191,14 @@ impl Physics {
             } else {
                 shape
             };
-            self.colliders
-                .insert_with_parent(shape, handle, &mut self.bodies)
+            let collider = self
+                .colliders
+                .insert_with_parent(shape, handle, &mut self.bodies);
+            // So that rays hit it before the next step.
+            let around = self.colliders[collider].compute_aabb();
+            self.broad_phase
+                .set_aabb(&self.parameters, collider, around);
+            collider
         });
         let entry = Entry {
             collider,
@@ -521,7 +527,7 @@ impl Physics {
         }
     }
 
-    /// The nearest thing that a ray hits, as it was in the last step.
+    /// The nearest thing that a ray hits, as it was in the last step. What is new since then is there too.
     ///
     /// * `max_distance` - Metres.
     /// * `exclude` - A body to look through, such as that of who is looking.

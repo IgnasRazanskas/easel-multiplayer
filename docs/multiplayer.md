@@ -464,7 +464,9 @@ impl Behaviour for Player {
 | `owner_changed(world, id, old)`                    | It belongs to someone else                                               |
 | `despawned(world, id)`                             | It is gone                                                               |
 
-`released` also runs when `other` was despawned. `world.exists(other)` is false then.
+`released` also runs when `other` was despawned. `world.exists(other)` is false then. What `spawned` sets with
+`set_var` is there in games from the start. `raycast` finds what was just spawned too, and otherwise uses where
+objects were in the last step.
 
 **Any player can call any object**, with any `args`, so compare `from` with `world.owner(id)` and check
 what arrives. The same is true for `rpc` of the game.

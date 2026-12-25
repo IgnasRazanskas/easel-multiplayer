@@ -57,7 +57,7 @@ pub trait Behaviour {
     /// * `other` - 0 for scenery.
     fn touched(&mut self, world: &mut World, id: ObjectId, other: ObjectId, is_trigger: bool) {}
 
-    /// They no longer touch. Not called when one of them was despawned.
+    /// They no longer touch, or the other was despawned.
     fn released(&mut self, world: &mut World, id: ObjectId, other: ObjectId, is_trigger: bool) {}
 
     /// It belongs to someone else now. [`World::owner`] is the new owner.
@@ -90,7 +90,7 @@ pub trait Component {
     /// * `other` - 0 for scenery.
     fn touched(&mut self, world: &mut Scope, id: ObjectId, other: ObjectId, is_trigger: bool) {}
 
-    /// They no longer touch. Not called when one of them was despawned.
+    /// They no longer touch, or the other was despawned.
     fn released(&mut self, world: &mut Scope, id: ObjectId, other: ObjectId, is_trigger: bool) {}
 
     /// Its object belongs to someone else now. [`World::owner`] is the new owner.

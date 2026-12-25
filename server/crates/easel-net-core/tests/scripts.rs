@@ -30,6 +30,9 @@ impl Scripts for Heard {
     fn spawned(&mut self, world: &mut World, id: ObjectId) {
         self.write(format!("spawned {} {}", world.name(id), world.scripts(id)));
         world.set_var(id, "chair.sitter", 0);
+        // Nothing has moved yet, and rays see all of it already.
+        let hit = world.raycast([0.0, 5.0, 0.0], [0.0, -1.0, 0.0], 10.0, None);
+        self.write(format!("sees {:?}", hit.map(|hit| hit.object)));
     }
 
     fn despawned(&mut self, _: &mut World, id: ObjectId) {
@@ -99,10 +102,10 @@ fn take(heard: &Mutex<Vec<String>>) -> Vec<String> {
 fn tells_scripts_about_objects_and_players() {
     let (mut game, heard) = game();
     let scripts = r#"[{"attributes":{"height":2},"fields":{"height":{"default":1,"type":"number"}},"name":"chair"}]"#;
-    let told = [format!("spawned Chair {scripts}"), "joined 1".into()];
-    assert_eq!(take(&heard), told);
-
     let chair = game.world().scene_object("chair").unwrap();
+    let sees = format!("sees Some({chair})");
+    let told = [format!("spawned Chair {scripts}"), sees, "joined 1".into()];
+    assert_eq!(take(&heard), told);
     assert_eq!(game.world().scene_id(chair), Some("chair"));
     let bag = game.world_mut().spawn(Spawn::new(PREFAB)).unwrap();
     assert_eq!(game.world().scene_id(bag), None);
@@ -116,6 +119,77 @@ fn tells_scripts_about_objects_and_players() {
     let told = take(&heard);
     assert!(told.contains(&format!("despawned {bag}")), "{told:?}");
     assert!(told.contains(&format!("{chair} leaves {bag}")), "{told:?}");
+}
+
+#[test]
+fn announces_a_spawn_with_what_its_scripts_set() {
+    let (mut game, _) = game();
+    game.send_vars();
+    game.take_messages();
+    let bag = game.world_mut().spawn(Spawn::new(PREFAB)).unwrap();
+    game.world_mut().call(bag, "opened", Value::Null);
+    let other = game.world_mut().spawn(Spawn::new(PREFAB)).unwrap();
+    game.tick();
+    game.send_vars();
+    let said = game.take_messages().into_iter().map(|(_, message)| message);
+    let vars = |wanted: ObjectId| {
+        let of_it = |message| match message {
+            ServerMessage::Spawn { object } if object.id == wanted => Some(object.vars),
+            ServerMessage::Vars { id, vars } if id == wanted => Some(vars),
+            _ => None,
+        };
+        said.clone().filter_map(of_it).collect::<Vec<_>>()
+    };
+    let set = Vars::from_iter([("chair.sitter".into(), json!(0))]);
+    assert_eq!(vars(other), [set.clone()]);
+    // The call came first, so games have to hear of the variable after it.
+    assert_eq!(vars(bag), [Vars::new(), set]);
+}
+
+#[test]
+fn knows_the_places_that_scripts_name() {
+    let object = |id: &str, parent: Value, position: [f32; 3], more: Value| {
+        let turned = json!({ "type": "transform", "position": position, "rotation": [0, 90, 0], "scale": [2, 2, 2] });
+        let mut components = vec![turned];
+        components.extend(more.as_array().unwrap().iter().cloned());
+        json!({ "id": id, "name": id.to_uppercase(), "parent": parent, "components": components })
+    };
+    let network = json!({ "type": "network-object" });
+    let attributes = json!({ "exit": "exit", "seats": [{ "place": "seat" }], "other": "gun" });
+    let script = json!({ "type": "script:chair", "attributes": attributes });
+    let of_prefab =
+        json!([network, { "type": "script:chair", "attributes": { "muzzle": "muzzle" } }]);
+    let scene = json!({ "objects": [
+        object("chair", Value::Null, [5.0, 0.0, 0.0], json!([network, script])),
+        object("seat", json!("chair"), [0.0, 1.0, -1.0], json!([])),
+        object("exit", Value::Null, [1.0, 2.0, 3.0], json!([])),
+        object("gun", Value::Null, [0.0; 3], json!([network])),
+        object("tree", Value::Null, [0.0; 3], json!([])),
+    ] });
+    let prefab = json!({ "objects": [
+        object("gun", Value::Null, [0.0; 3], of_prefab),
+        object("muzzle", json!("gun"), [0.0, 0.0, -1.0], json!([])),
+    ] });
+    let files = [(SCENE, scene), (PREFAB, prefab)];
+    let files = files.map(|(path, json)| (path.to_string(), json.to_string().into_bytes()));
+    let code = Code::new(|| Nothing, Packages::new("{}"));
+    let mut game = Simulation::with_files(&Config::default(), &code, files).unwrap();
+    let world = game.world_mut();
+
+    let chair = world.scene_object("chair").unwrap();
+    let seat = world.place(chair, "seat").unwrap();
+    assert_eq!((seat.name.as_str(), seat.inside), ("SEAT", Some(chair)));
+    assert!((seat.position[1] - 2.0).abs() < 0.001, "{seat:?}");
+    assert!((seat.position[2] + 2.0).abs() < 0.001, "{seat:?}");
+    let exit = world.place(chair, "exit").unwrap();
+    assert_eq!((exit.inside, exit.position), (None, [1.0, 2.0, 3.0]));
+    assert_eq!(world.place(chair, "gun"), None); // an object of the network
+    assert_eq!(world.place(chair, "tree"), None); // nothing names it
+
+    let gun = world.spawn(Spawn::new(PREFAB).at([9.0; 3])).unwrap();
+    let muzzle = world.place(gun, "muzzle").unwrap();
+    assert_eq!(muzzle.inside, Some(gun));
+    assert!((muzzle.position[2] + 2.0).abs() < 0.001, "{muzzle:?}");
 }
 
 #[test]

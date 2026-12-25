@@ -60,4 +60,4 @@ pub use physics::{RayHit, STEP, TICK_RATE};
 pub use scene::Pose;
 pub use scope::Scope;
 pub use simulation::Simulation;
-pub use world::{Audience, Spawn, World};
+pub use world::{Audience, Place, Spawn, World};
