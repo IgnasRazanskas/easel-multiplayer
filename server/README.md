@@ -1,4 +1,4 @@
-# The server of {{name}}
+# The server of this game
 
 This program runs the game for all players. It needs [Rust](https://rustup.rs), but no PlayCanvas and
 no graphics card. The server button next to Play in Easel runs it. Or in this folder:
@@ -16,4 +16,4 @@ With `--features steam` after `run` or `build`, players can also join over Steam
 
 - `server.json` says which scene runs, what players get, and on which port.
 - `src/main.rs` has the code of this game. Add a behaviour for each kind of object there.
-- `crates/` belongs to Easel. **File ▸ Add Multiplayer Server…** replaces its files by newer ones.
+- `crates/` belongs to the package Multiplayer of Easel. **File ▸ Add Multiplayer Server…** replaces its files by newer ones.
