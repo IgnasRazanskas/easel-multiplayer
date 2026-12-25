@@ -1,0 +1,170 @@
+import { beforeEach, expect, it, vi } from 'vitest';
+import type { Platform } from '../editor/build-server';
+import { addBuildStep, textsInJson, textsInRust } from '../editor/build-step';
+import type { BuildStart, BuiltGame, RunOptions, RunResult } from '../editor/easel';
+import { FakeEasel } from './fake-easel';
+
+let fake: FakeEasel;
+let warnings: string[];
+let progress: string[];
+let written: Map<string, string>;
+
+const artifact = (kind: string, executable: string | null): string =>
+  JSON.stringify({ reason: 'compiler-artifact', target: { kind: [kind] }, executable });
+const printed = (...lines: string[]): RunResult => ({
+  ...{ exitCode: 0, problem: null, errors: '' },
+  output: lines.join('\n'),
+});
+const failed = (errors: string): RunResult => ({
+  ...{ exitCode: 101, problem: 'It ended with the code 101.', errors },
+  output: '',
+});
+/** A Cargo that makes `.exe` programs unless it builds for another system. */
+const compile = ({ args = [] }: RunOptions): Promise<RunResult> => {
+  const triple = args[args.indexOf('--target') + 1];
+  const path = args.includes('--target') ? `/out/${triple}/game-server` : '/out/game-server.exe';
+  return Promise.resolve(printed(artifact('bin', path)));
+};
+
+const start = (changes: Partial<BuildStart> = {}): BuildStart => ({
+  ...{ version: '1.0.0', minify: true, scenes: ['scenes/Main.scene.json'] },
+  ...{ startScene: null, options: {}, signal: new AbortController().signal },
+  progress: (message) => void progress.push(message),
+  warn: (message) => void warnings.push(message),
+  ...changes,
+});
+/** Builds for a game with these files. */
+async function build(changes: Partial<BuildStart> = {}, platform: Platform = 'windows') {
+  addBuildStep(fake.easel, platform);
+  const step = fake.steps.at(-1)!;
+  const needed = await step.prepare!(start(changes));
+  const files = ['scenes/Main.scene.json', 'a.prefab.json', 'wall.mesh.glb', 'wall.glb', 'a.js'];
+  const built = {
+    ...start(changes),
+    game: { path: '/game', list: () => Promise.resolve(files.map((path) => ({ path, size: 1 }))) },
+    output: {
+      write: (path: string, text: string) => void written.set(path, text),
+      copy: (from: string, to: string) => void written.set(to, from),
+    },
+  } as unknown as BuiltGame;
+  return { needed, details: await step.run!(built) };
+}
+
+beforeEach(() => {
+  fake = new FakeEasel();
+  fake.project.set(
+    'server/server.json',
+    '{ "scene": "scenes/Main.scene.json", "public": "../public" }',
+  );
+  fake.run.mockImplementation(compile);
+  warnings = [];
+  progress = [];
+  written = new Map();
+});
+
+it('puts together what the server needs, for Windows and Linux', async () => {
+  const { details } = await build();
+  expect(details).toBe('For Windows and Linux');
+  expect(progress).toEqual(['For Windows', 'For Linux']);
+  expect(Object.fromEntries(written)).toEqual({
+    'game-server.exe': '/out/game-server.exe',
+    'game-server': '/out/x86_64-unknown-linux-musl/game-server',
+    'server.json': '{\n  "scene": "scenes/Main.scene.json",\n  "public": "public"\n}\n',
+    'public/scenes/Main.scene.json': '/game/scenes/Main.scene.json',
+    'public/a.prefab.json': '/game/a.prefab.json',
+    'public/wall.mesh.glb': '/game/wall.mesh.glb',
+  });
+  expect(fake.steps[0]).toMatchObject({ id: 'server', folder: 'build/server', icon: 'server' });
+  expect(fake.steps[0]!.description).toContain('Programs for Windows and Linux,');
+});
+
+it('builds small programs only if asked to, with the C library in that for Windows', async () => {
+  await build();
+  const [windows, linux] = fake.run.mock.calls.map(([{ env }]) => env!);
+  expect(windows).toMatchObject({
+    ...{ CARGO_PROFILE_RELEASE_LTO: 'fat', CARGO_TARGET_DIR: 'target' },
+    CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: '-C target-feature=+crt-static',
+  });
+  expect(linux).toMatchObject({ CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER: 'rust-lld' });
+  fake.run.mockClear();
+  await build({ minify: false });
+  expect(fake.run.mock.calls[0]![0].env).not.toHaveProperty('CARGO_PROFILE_RELEASE_LTO');
+});
+
+it('keeps those of macOS and Linux apart', async () => {
+  const { details } = await build({}, 'macos');
+  expect(details).toBe('For macOS, Linux and Windows');
+  expect(written.has('game-server.exe-macos')).toBe(true);
+});
+
+it('gets what Rust needs for the other system, and says what is missing', async () => {
+  fake.found.set('rustup', '/bin/rustup');
+  fake.run.mockImplementation((options) => {
+    if (options.command === '/bin/rustup') return Promise.reject(new Error('offline'));
+    if (!options.args!.includes('--target')) return compile(options);
+    return Promise.resolve(failed('error[E0463]: …\nnote: the target may not be installed'));
+  });
+  expect((await build()).details).toBe('For Windows');
+  expect(fake.run.mock.calls[1]![0].args).toEqual(['target', 'add', 'x86_64-unknown-linux-musl']);
+  expect(warnings).toEqual([
+    'No server program for Linux. Install what Rust needs for it with: ' +
+      'rustup target add x86_64-unknown-linux-musl',
+  ]);
+});
+
+it('finds the program that Cargo made', async () => {
+  fake.run.mockResolvedValue(
+    printed(
+      'not a message',
+      artifact('lib', null),
+      artifact('bin', '/out/tool'),
+      artifact('bin', '/out/game-server.exe'),
+    ),
+  );
+  await build();
+  expect(written.get('game-server.exe')).toBe('/out/game-server.exe');
+  // One that the project gave another name.
+  fake.run.mockResolvedValue(printed(artifact('bin', 'C:\\out\\arena.exe')));
+  await build();
+  expect(written.get('arena.exe')).toBe('C:\\out\\arena.exe');
+  fake.run.mockResolvedValue(printed(artifact('lib', null)));
+  await expect(build()).rejects.toThrow('no program');
+});
+
+it('says what is wrong in the code, and where, and needs Rust', async () => {
+  const errors = 'error[E0425]: cannot find value `x`\n  --> src/main.rs:12:5\nerror: could not';
+  fake.run.mockResolvedValue(failed(errors));
+  await expect(build()).rejects.toThrow(
+    'The server could not be built. error[E0425]: cannot find value `x`\n--> src/main.rs:12:5',
+  );
+  fake.found.clear();
+  await expect(build()).rejects.toThrow('rustup.rs');
+});
+
+it('checks the settings before it builds anything', async () => {
+  await expect(build({ scenes: ['scenes/B.scene.json'] })).rejects.toThrow(
+    'The server runs scenes/Main.scene.json, which is not in the build.',
+  );
+  fake.project.set('server/server.json', '[]');
+  await expect(build()).rejects.toThrow('has to hold an object');
+  fake.project.set('server/server.json', '{');
+  await expect(build()).rejects.toThrow('Cannot read server/server.json');
+  expect(fake.run).not.toHaveBeenCalled();
+  fake.project.set('server/server.json', '{}');
+  expect((await build()).details).toBe('For Windows and Linux');
+});
+
+it('names the files that only the server uses', async () => {
+  fake.project
+    .set('server/extra.json', '{ "bot": "prefabs/Bot.prefab.json" }')
+    .set('server/crates/easel-net/src/lib.rs', '"crate"')
+    .set('server/src/main.rs', '// "comment"\nspawn("prefabs/Player.prefab.json");');
+  const { needed } = await build();
+  expect(needed).toEqual(
+    expect.arrayContaining(['prefabs/Bot.prefab.json', 'prefabs/Player.prefab.json']),
+  );
+  expect(needed).not.toContain('comment');
+  expect(needed).not.toContain('crate');
+  expect(textsInRust('format!("levels/{}.json", n)')).toEqual(['levels/\uffff.json']);
+  expect(textsInJson('{ "a": "b c.json" // d')).toEqual(['a', 'a', 'b c.json', 'b', 'c.json']);
+});
