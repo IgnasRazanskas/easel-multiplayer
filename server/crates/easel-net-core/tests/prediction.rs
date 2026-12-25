@@ -212,6 +212,36 @@ fn pushes_a_crate_and_stays_together() {
 }
 
 #[test]
+fn predicted_players_push_each_other_apart_and_are_no_walls() {
+    let mut test = Test::new([0.0, 1.2, 0.0]);
+    test.server.add_player(PlayerInfo {
+        id: 2,
+        name: "Bob".to_string(),
+        data: Value::Null,
+    });
+    test.server.joined(2);
+    let other = test.server.world().objects_of(2)[0];
+    let at = [0.0, 1.2, 0.0];
+    test.server
+        .world_mut()
+        .teleport(other, at, [0.0, 0.0, 0.0, 1.0]);
+    for _ in 0..90 {
+        test.server.tick();
+    }
+    let between = |test: &Test| distance(test.place(), test.server.world().position(other));
+    assert!(between(&test) > 0.9, "{} m", between(&test));
+
+    let from = test.place()[0] - test.server.world().position(other)[0];
+    let tick = 90;
+    for step in 0..60 {
+        test.send(tick + step, 1, -from.signum());
+        test.server.tick();
+    }
+    let to = test.place()[0] - test.server.world().position(other)[0];
+    assert!(to * from < 0.0, "it did not get past: from {from} to {to}");
+}
+
+#[test]
 fn goes_where_server_code_puts_it() {
     let mut test = Test::new([0.0, 1.2, 0.0]);
     test.run(30, 6, &json!({ "z": -1 }), |_| false);

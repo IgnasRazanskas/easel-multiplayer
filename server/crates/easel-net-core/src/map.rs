@@ -12,9 +12,9 @@ use crate::physics::{
 };
 use crate::scene::{BodyType, Pose};
 use easel_net::math::{
-    add, dot, inverse, length, rotate, scale, sub, turn, Quat, Vec3, NO_ROTATION,
+    add, dot, inverse, length, normalize, rotate, scale, sub, turn, Quat, Vec3, NO_ROTATION,
 };
-use easel_net::{ObjectId, Result, Vars};
+use easel_net::{Authority, ObjectId, Result, Vars};
 use rapier3d::control::{CharacterLength, KinematicCharacterController};
 use rapier3d::parry::bounding_volume::{Aabb, BoundingVolume};
 use rapier3d::parry::partitioning::{Bvh, BvhBuildStrategy};
@@ -35,6 +35,12 @@ const MAX_GAP: f64 = 0.15;
 const MAX_SEEN: usize = 16;
 /// Things that push a character out of the way in one step, at most.
 const MAX_PUSHES: usize = 4;
+/// Predicted characters go through each other, and are pushed apart with this speed in metres per second.
+/// If they were walls, a small mistake about where another one is would decide between standing still and
+/// walking past, and the game would be corrected by metres.
+const PART_SPEED: f32 = 2.0;
+/// How many metres they have to be in each other for that speed. It is less before.
+const PART_DEPTH: f32 = 0.3;
 
 pub fn seconds(tick: Tick) -> f64 {
     f64::from(tick) * f64::from(STEP)
@@ -145,6 +151,8 @@ struct Object {
     track: Track,
     is_resting: bool,
     character: Option<Character>,
+    /// Whether it is a character that is predicted, which others like it can walk into.
+    is_soft: bool,
 }
 
 #[derive(Clone)]
@@ -245,6 +253,7 @@ impl Map {
             track,
             is_resting: false,
             character: None,
+            is_soft: false,
         };
         for part in parts.iter() {
             let at = isometry(&part.pose);
@@ -275,6 +284,10 @@ impl Map {
                 offset: follows.then_some(offset),
             });
         }
+        let network = parts.first().and_then(|part| part.network.as_ref());
+        object.is_soft = object.character.is_some()
+            && network
+                .is_some_and(|own| own.authority == Authority::Server && !own.movement.is_empty());
         self.objects.insert(id, object);
         self.moving.insert(id);
         self.sort(id);
@@ -294,6 +307,10 @@ impl Map {
             self.colliders
                 .remove(part.collider, &mut islands, &mut self.bodies, false);
         }
+    }
+
+    fn is_soft(&self, id: ObjectId) -> bool {
+        self.objects.get(&id).is_some_and(|object| object.is_soft)
     }
 
     pub fn is_character(&self, id: ObjectId) -> bool {
@@ -444,6 +461,7 @@ impl Map {
         };
         mover.ride();
         mover.make_way();
+        mover.part();
         movement.step(&mut mover, state, input);
         mover.find_ground();
         *stand = mover.stand;
@@ -459,6 +477,7 @@ impl Map {
         let mut near = Near {
             tree: Bvh::new(),
             objects: Vec::new(),
+            soft: Vec::new(),
         };
         for leaf in scenery {
             if let Some((collider, _)) = self.colliders.get_unknown_gen(leaf) {
@@ -487,11 +506,15 @@ impl Map {
                 let aabb = collider.compute_aabb();
                 if aabb.intersects(region) {
                     collider.user_data = id.into();
-                    near.tree.insert(aabb, index(part.collider));
+                    if !object.is_soft {
+                        near.tree.insert(aabb, index(part.collider));
+                    }
                     is_near = true;
                 }
             }
-            if is_near {
+            if is_near && object.is_soft {
+                near.soft.push(id);
+            } else if is_near {
                 near.objects.push(id);
             }
         }
@@ -500,8 +523,10 @@ impl Map {
 }
 
 struct Near {
+    /// Without those that are soft.
     tree: Bvh,
     objects: Vec<ObjectId>,
+    soft: Vec<ObjectId>,
 }
 
 fn index(collider: ColliderHandle) -> u32 {
@@ -620,7 +645,7 @@ impl Mover<'_> {
         let end = shape.compute_aabb(&(Translation::from(vector(delta)) * at));
         let region = start.merged(&end).loosened(reach);
         let near = self.map.near(&region, self.tick, [self.id, without]);
-        self.outcome.is_near_object |= !near.objects.is_empty();
+        self.outcome.is_near_object |= !near.objects.is_empty() || !near.soft.is_empty();
         let queries = QueryPipeline {
             dispatcher: &DefaultQueryDispatcher,
             bvh: &near.tree,
@@ -718,6 +743,45 @@ impl Mover<'_> {
             let (moved, _) = self.glide(&self.plain_controller(), delta, id, 0.0);
             if length(moved) < 0.0001 {
                 return; // something else is in the way
+            }
+        }
+    }
+
+    /// Goes a bit away from another predicted character that it is in.
+    fn part(&mut self) {
+        let at = self.pose();
+        let shape = self.character.shape.clone();
+        let near = self
+            .map
+            .near(&shape.compute_aabb(&at), self.tick, [self.id, 0]);
+        let up = self.up();
+        for id in near.soft {
+            for part in &self.map.objects[&id].parts {
+                let Some(other) = self.map.colliders.get(part.collider) else {
+                    continue;
+                };
+                if !other.collision_groups().test(self.character.groups) {
+                    continue;
+                }
+                let contact = rapier3d::parry::query::contact(
+                    &at,
+                    &*shape,
+                    other.position(),
+                    other.shape(),
+                    0.0,
+                );
+                let Ok(Some(contact)) = contact else {
+                    continue;
+                };
+                let away = scale(array(&contact.normal1), -1.0);
+                let mut away = normalize(sub(away, scale(up, dot(away, up))));
+                if away == [0.0; 3] {
+                    // Exactly above each other, so one goes this way and the other that way.
+                    away = [if self.id < id { 1.0 } else { -1.0 }, 0.0, 0.0];
+                }
+                let speed = PART_SPEED * (-contact.dist / PART_DEPTH).min(1.0);
+                self.glide(&self.plain_controller(), scale(away, speed * STEP), 0, 0.0);
+                return;
             }
         }
     }
