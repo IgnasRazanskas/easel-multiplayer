@@ -263,7 +263,8 @@ that of the package in front: `movements.path("lift", …)` of `doors` is `doors
 
 **Play**, **Build Game**, `npm run dev` and `npm run build` make `public/easel-net/movement.wasm` from `server/`, if a scene or prefab in `public/` or of
 a package has a Predicted Movement. That takes a minute or two the first time, and a moment if nothing changed. The file is about 1.1 MB, 0.4 MB
-compressed, and only games that need it load it. Do not commit it: `public/easel-net/.gitignore` leaves it out.
+compressed, and only games that need it load it. Do not commit it: making it adds `/public/easel-net/` to the `.gitignore` of the
+project.
 
 - It needs [Rust](https://rustup.rs), like the server. What it needs beside that, `rustup target add wasm32-unknown-unknown`, is installed by itself if Rust came from rustup.
 - **Play** waits for it as for the server. If it cannot be built, a notification says why, and the game starts without prediction.

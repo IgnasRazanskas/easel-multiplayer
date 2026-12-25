@@ -4,13 +4,10 @@
  */
 
 const TRIPLE = 'wasm32-unknown-unknown';
-const FOLDER = 'public/easel-net';
+const IGNORED = '/public/easel-net/';
 
-export const MOVEMENT = `${FOLDER}/movement.wasm`;
-export const MOVEMENT_IGNORE = [
-  `${FOLDER}/.gitignore`,
-  '# Built from server/ by Play, npm run dev and builds.\n*\n',
-];
+export const MOVEMENT = 'easel-net/movement.wasm';
+export const IGNORE_FILE = '.gitignore';
 export const PAGE_CRATE = 'server/crates/easel-net-page/Cargo.toml';
 export const ADD_TARGET = ['target', 'add', TRIPLE];
 export const BUILD = ['build', '--release', '-p', 'easel-net-page', '--target', TRIPLE];
@@ -27,6 +24,12 @@ export const BUILD_ENV = {
 };
 export const OLD_SERVER =
   'Predicted Movement needs the server of this version of Multiplayer. File ▸ Add Multiplayer Server… in Easel adds or updates it.';
+
+export function withIgnored(text) {
+  if (text.split(/\r?\n/).includes(IGNORED)) return null;
+  const gap = text === '' ? '' : text.endsWith('\n') ? '\n' : '\n\n';
+  return `${text}${gap}# Built from server/ by the package Multiplayer.\n${IGNORED}\n`;
+}
 
 export function hasMovement(json) {
   if (!json.includes('"movement"')) return false;

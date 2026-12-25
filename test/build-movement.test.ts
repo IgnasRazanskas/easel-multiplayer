@@ -1,7 +1,7 @@
 import { beforeEach, expect, it, vi } from 'vitest';
 import type { RunOptions } from '../editor/easel';
 import { buildMovement } from '../editor/movement';
-import { BUILT, hasMovement, MOVEMENT, PAGE_CRATE } from '../movement-build.mjs';
+import { BUILT, hasMovement, MOVEMENT, PAGE_CRATE, withIgnored } from '../movement-build.mjs';
 import { FakeEasel } from './fake-easel';
 
 const document = (network: object): string =>
@@ -37,6 +37,7 @@ it('knows which objects have a Predicted Movement', () => {
 
 it('builds the movement for the game, and keeps it out of Git', async () => {
   fake.found.set('rustup', '/bin/rustup');
+  fake.project.set('.gitignore', 'node_modules/\n');
   expect(await build()).toEqual(['A note.']);
   expect(sync).toHaveBeenCalledOnce();
   expect(onBuild).toHaveBeenCalledOnce();
@@ -44,8 +45,16 @@ it('builds the movement for the game, and keeps it out of Git', async () => {
     ['/bin/rustup', 'server'],
     ['/bin/cargo', 'server'],
   ]);
-  expect(fake.project.get(MOVEMENT)).toBe('wasm');
-  expect(fake.project.get('public/easel-net/.gitignore')).toContain('\n*\n');
+  expect(fake.project.get(`public/${MOVEMENT}`)).toBe('wasm');
+  const ignored = fake.project.get('.gitignore')!;
+  expect(ignored).toMatch(/^node_modules\/\n\n# .+\n\/public\/easel-net\/\n$/);
+  // Someone may want it in Git.
+  fake.project.set('.gitignore', '');
+  fake.project.set(`public/${MOVEMENT}`, 'old wasm');
+  await build();
+  expect(fake.project.get(`public/${MOVEMENT}`)).toBe('wasm');
+  expect(fake.project.get('.gitignore')).toBe('');
+  expect(withIgnored(ignored)).toBeNull();
 });
 
 it('does nothing for a game without one, and does not need Rust for it', async () => {

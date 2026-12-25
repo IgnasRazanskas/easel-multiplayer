@@ -9,11 +9,12 @@ import {
   BUILD_ENV,
   BUILT,
   hasMovement,
+  IGNORE_FILE,
   MOVEMENT,
-  MOVEMENT_IGNORE,
   OLD_SERVER,
   PAGE_CRATE,
   whatIsMissing,
+  withIgnored,
 } from './movement-build.mjs';
 
 const DOCUMENT = /\.(?:scene|prefab)\.json$/;
@@ -27,7 +28,7 @@ export async function prepare({ root, packages, log, warn }) {
   if (!(await isNeeded(folders))) return;
   if (!existsSync(join(root, PAGE_CRATE))) throw new Error(OLD_SERVER);
   const server = join(root, 'server');
-  const file = join(root, MOVEMENT);
+  const file = join(root, 'public', MOVEMENT);
   await run('rustup', ADD_TARGET, server);
   // It takes a moment if nothing changed, and then there is nothing to say.
   const timer = setTimeout(() => log('Building the Predicted Movement…'), 2000);
@@ -45,11 +46,17 @@ export async function prepare({ root, packages, log, warn }) {
     throw new Error(`The Predicted Movement could not be built. ${reason}`);
   }
   const built = await readFile(join(root, BUILT));
-  await mkdir(dirname(file), { recursive: true });
-  const [ignore, text] = MOVEMENT_IGNORE;
-  if (!existsSync(join(root, ignore))) await writeFile(join(root, ignore), text);
   const before = await readFile(file).catch(() => null);
-  if (!before?.equals(built)) await writeFile(file, built);
+  if (before?.equals(built)) return;
+  if (!before) await ignoreIt(join(root, IGNORE_FILE));
+  await mkdir(dirname(file), { recursive: true });
+  await writeFile(file, built);
+}
+
+/** Only the first time, so that a project can have it in Git if it wants to. */
+async function ignoreIt(file) {
+  const text = withIgnored(await readFile(file, 'utf8').catch(() => ''));
+  if (text !== null) await writeFile(file, text);
 }
 
 async function isNeeded(folders) {

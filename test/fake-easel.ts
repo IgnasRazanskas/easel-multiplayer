@@ -113,6 +113,12 @@ export class FakeEasel {
       .map(([path, text]) => ({ path, size: text.length }));
   }
 
+  /** Easel has other functions for files of the game. */
+  private outside(path: string): string {
+    if (path.startsWith('public/')) throw new Error(`${path} is in public/. Use easel.assets.`);
+    return path;
+  }
+
   private readText(path: string): Promise<string> {
     const text = this.project.get(path);
     if (text === undefined) return Promise.reject(new Error(`There is no file ${path}.`));
@@ -123,9 +129,9 @@ export class FakeEasel {
     package: { name: 'easel-net', title: 'Multiplayer', url: (path: string) => `own:${path}` },
     files: {
       list: (folder: string, { deep = true } = {}) => Promise.resolve(this.list(folder, deep)),
-      read: (path: string) => this.readText(path),
-      readText: (path: string) => this.readText(path),
-      write: (path: string, text: string) => Promise.resolve(void this.project.set(path, text)),
+      read: async (path: string) => this.readText(this.outside(path)),
+      readText: async (path: string) => this.readText(this.outside(path)),
+      write: async (path: string, text: string) => void this.project.set(this.outside(path), text),
       remove: (path: string) => {
         for (const key of [...this.project.keys()]) {
           if (key === path || key.startsWith(`${path}/`)) this.project.delete(key);
@@ -152,7 +158,10 @@ export class FakeEasel {
     assets: {
       list: () =>
         this.list('public', true).map(({ path, size }) => ({ path: path.slice(7), size })),
+      read: (path: string) => this.readText(`public/${path}`),
       readText: (path: string) => this.readText(`public/${path}`),
+      write: (path: string, text: string) =>
+        Promise.resolve(void this.project.set(`public/${path}`, text)),
     },
     packages: {
       linked: () => [

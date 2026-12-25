@@ -4,11 +4,12 @@ import {
   BUILD_ENV,
   BUILT,
   hasMovement,
+  IGNORE_FILE,
   MOVEMENT,
-  MOVEMENT_IGNORE,
   OLD_SERVER,
   PAGE_CRATE,
   whatIsMissing,
+  withIgnored,
 } from '../movement-build.mjs';
 import { describeProblem, NEEDS_RUST } from './cargo';
 import type { Easel } from './easel';
@@ -35,7 +36,7 @@ export async function buildMovement(
   packages: Pick<ServerPackages, 'sync'>,
   { signal, onBuild }: MovementOptions,
 ): Promise<string[]> {
-  const { files, programs } = easel;
+  const { assets, files, programs } = easel;
   if (!(await isNeeded(easel))) return [];
   if (!(await exists(easel, PAGE_CRATE))) throw new Error(OLD_SERVER);
   signal.throwIfAborted();
@@ -55,12 +56,18 @@ export async function buildMovement(
     const reason = whatIsMissing(errors) ?? describeProblem(errors);
     throw new Error(`The Predicted Movement could not be built. ${reason}`);
   }
-  const [ignore, text] = MOVEMENT_IGNORE;
-  if (!(await exists(easel, ignore))) await files.write(ignore, text);
   const built = await files.read(BUILT);
-  const before = await files.read(MOVEMENT).catch(() => null);
-  if (!before || !isSame(before, built)) await files.write(MOVEMENT, built);
+  const before = await assets.read(MOVEMENT).catch(() => null);
+  if (before && isSame(before, built)) return notes;
+  if (!before) await ignoreIt(easel);
+  await assets.write(MOVEMENT, built);
   return notes;
+}
+
+/** Only the first time, so that a project can have it in Git if it wants to. */
+async function ignoreIt({ files }: Parts): Promise<void> {
+  const text = withIgnored(await files.readText(IGNORE_FILE).catch(() => ''));
+  if (text !== null) await files.write(IGNORE_FILE, text);
 }
 
 /** Whether a scene or prefab of the game or its packages has an object with a Predicted Movement. */
