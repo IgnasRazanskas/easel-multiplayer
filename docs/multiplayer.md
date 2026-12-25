@@ -513,7 +513,9 @@ fn tick(&mut self, world: &mut World, id: ObjectId, dt: f32) {
 
 **Build Game** in the editor makes the finished server together with the game, in a folder of its own,
 `build/server` by default. If the project has a server, the window has a switch and a **Destination** for
-it, **Multiplayer server**. The `scene` of `server/server.json` has to be one of the checked scenes. That folder is all it needs, without a graphics
+it, **Multiplayer server**. Turn the switch off to build only the game, for example because the server did not
+change. The game still has the prefabs that only the server names, in `server/*.json`, `server/src/` or the code of
+packages. A mistake in those files is only a warning then. With the switch on, the `scene` of `server/server.json` has to be one of the checked scenes. That folder is all it needs, without a graphics
 card, Rust, Node.js or the PlayCanvas engine:
 
 ```text

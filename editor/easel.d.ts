@@ -810,6 +810,12 @@ export interface BuildStep {
    */
   prepare?: (start: BuildStart) => BuildNeeds | Promise<BuildNeeds>;
   /**
+   * Returns names or texts like `prepare`, for files that the game needs also without this step. Called in
+   * every build, after `prepare` if the step is on, so it must be quick and make nothing. An error in it is
+   * only a warning while the step is off.
+   */
+  needs?: (start: BuildStart) => BuildNeeds | Promise<BuildNeeds>;
+  /**
    * Called with the finished game, before it replaces the last build. A step with a `folder` can return a
    * few words about what it made, such as `For Windows and Linux`. The result and the history show them.
    */

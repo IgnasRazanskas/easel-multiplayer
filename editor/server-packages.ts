@@ -76,9 +76,14 @@ export class ServerPackages {
     return done;
   }
 
-  /** The crates of packages that are in the project now. */
+  /** The crates of packages that are in the project now. Rejects if the list of them has a mistake. */
   async crates(): Promise<string[]> {
-    return (await readList(this.easel)).packages.flatMap(({ crates }) => crates);
+    try {
+      const { packages } = parseList(await readText(this.easel, LIST_FILE));
+      return packages.flatMap(({ crates }) => crates);
+    } catch (error) {
+      throw new Error(`Cannot read ${LIST_FILE}: ${(error as Error).message}`, { cause: error });
+    }
   }
 }
 
@@ -348,18 +353,22 @@ ${body}
 /** What was written last. Nothing if there is no such file, or it has a mistake. */
 async function readList(easel: Pick<Easel, 'files'>): Promise<PackageList> {
   try {
-    const data = JSON.parse((await readText(easel, LIST_FILE)) ?? '{}') as Partial<PackageList>;
-    const { packages = [], components = [] } = data;
-    // Folders are deleted by these names, so they are only those of crates that a package can have.
-    const isCrate = (crate: unknown): boolean =>
-      typeof crate === 'string' && CRATE_NAME.test(crate) && !crate.startsWith('easel-');
-    return {
-      packages: packages.filter(({ crates }) => Array.isArray(crates) && crates.every(isCrate)),
-      components: components.filter(({ type }) => typeof type === 'string'),
-    };
+    return parseList(await readText(easel, LIST_FILE));
   } catch {
     return { packages: [], components: [] };
   }
+}
+
+/** @param text Null if there is no list. */
+function parseList(text: string | null): PackageList {
+  const { packages = [], components = [] } = JSON.parse(text ?? '{}') as Partial<PackageList>;
+  // Folders are deleted by these names, so they are only those of crates that a package can have.
+  const isCrate = (crate: unknown): boolean =>
+    typeof crate === 'string' && CRATE_NAME.test(crate) && !crate.startsWith('easel-');
+  return {
+    packages: packages.filter(({ crates }) => Array.isArray(crates) && crates.every(isCrate)),
+    components: components.filter(({ type }) => typeof type === 'string'),
+  };
 }
 
 /** Null if there is no such file. */

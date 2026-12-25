@@ -38,7 +38,8 @@ const start = (changes: Partial<BuildStart> = {}): BuildStart => ({
 async function build(changes: Partial<BuildStart> = {}, platform: Platform = 'windows') {
   addBuildStep(fake.easel, new ServerPackages(fake.easel), platform);
   const step = fake.steps.at(-1)!;
-  const needed = await step.prepare!(start(changes));
+  await step.prepare!(start(changes));
+  const needed = await step.needs!(start(changes));
   const files = ['scenes/Main.scene.json', 'a.prefab.json', 'wall.mesh.glb', 'wall.glb', 'a.js'];
   const built = {
     ...start(changes),
@@ -155,7 +156,13 @@ it('checks the settings before it builds anything', async () => {
   expect((await build()).details).toBe('For Windows and Linux');
 });
 
-it('names the files that only the server uses', async () => {
+/** What the step says about the files of the game while the user has it off. */
+function needsWhileOff() {
+  addBuildStep(fake.easel, new ServerPackages(fake.easel), 'windows');
+  return fake.steps.at(-1)!.needs!(start());
+}
+
+it('names the files that only the server uses, also in a build without the server', async () => {
   fake.project
     .set('server/extra.json', '{ "bot": "prefabs/Bot.prefab.json" }')
     .set('server/crates/easel-net/src/lib.rs', '"crate"')
@@ -174,6 +181,30 @@ it('names the files that only the server uses', async () => {
   );
   expect(needed).not.toContain('comment');
   expect(needed).not.toContain('crate');
+
+  fake.run.mockClear();
+  const before = new Map(fake.project);
+  expect(await needsWhileOff()).toEqual(needed);
+  expect(fake.run).not.toHaveBeenCalled();
+  expect(fake.project).toEqual(before);
+  expect(warnings).toEqual([]);
+
   expect(textsInRust('format!("levels/{}.json", n)')).toEqual(['levels/\uffff.json']);
   expect(textsInJson('{ "a": "b c.json" // d')).toEqual(['a', 'a', 'b c.json', 'b', 'c.json']);
+});
+
+it('only warns about mistakes in a server that is not built', async () => {
+  fake.project.clear();
+  expect(await needsWhileOff()).toEqual([]);
+  expect(warnings).toEqual([]);
+
+  fake.project
+    .set('server/crates/easel-net/Cargo.toml', '')
+    .set('server/crates/easel-packages/packages.json', '<<<<<<< HEAD')
+    .set('server/server.json', '{ "playerPrefab": "prefabs/Player.prefab.json", }');
+  expect(await needsWhileOff()).toContain('prefabs/Player.prefab.json');
+  expect(warnings).toEqual([
+    expect.stringContaining('Cannot read server/server.json'),
+    expect.stringContaining('Cannot read server/crates/easel-packages/packages.json'),
+  ]);
 });

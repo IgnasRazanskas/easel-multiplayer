@@ -7,7 +7,7 @@ import {
 } from './build-server';
 import type { Added, BuildStart, Easel } from './easel';
 import { buildMovement } from './movement';
-import { CRATES, SERVER } from './server-files';
+import { CRATES, hasServer, SERVER } from './server-files';
 import type { ServerPackages } from './server-packages';
 
 /** What the server reads of the game: scenes, prefabs and the meshes of colliders. */
@@ -47,7 +47,15 @@ export function addBuildStep(
       const onSystem = (system: string): void => progress(`For ${system}`);
       build = await buildServer(easel.programs, platform, { signal, minify, onSystem });
       build.missing.forEach(warn);
-      return textsOfServer(easel, await packages.crates());
+    },
+    // Also in a build without the server, as players of the one that runs already load the same prefabs.
+    needs: async ({ warn }) => {
+      if (!(await hasServer(easel))) return [];
+      const tell = (error: Error): void => warn(`The game may lack prefabs. ${error.message}`);
+      // Names are found in settings with a mistake too.
+      await readSettings(easel).catch(tell);
+      const crates = await packages.crates().catch((error: Error) => (tell(error), []));
+      return textsOfServer(easel, crates);
     },
     run: async ({ game, output }) => {
       if (!build) throw new Error('The server was not compiled.');
