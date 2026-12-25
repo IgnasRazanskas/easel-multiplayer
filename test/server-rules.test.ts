@@ -317,7 +317,8 @@ async function run({ app, network }: ReturnType<typeof createGame>): Promise<num
   expect(runner.drift.length()).toBeGreaterThan(1);
   // What rules do to it, its game cannot know before.
   own.sendInput({ x: 1 });
-  await play(() => own.isGrounded && runner.fall <= 0 && Math.abs(runner.drift.z) < 0.01);
+  // The server is behind, so it still speeds up when the game is nearly there.
+  await play(() => own.isGrounded && runner.fall <= 0 && Math.abs(runner.drift.x - 6) < 0.0001);
   const before = [...corrections];
   runner.throwUp(20);
   await play(() => entity.getPosition().y > 5);
