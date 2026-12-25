@@ -1,7 +1,7 @@
 //! The triangles of meshes, for Convex Hull and Triangle Mesh colliders.
 
 use crate::files::Files;
-use easel_net::math::Vec3;
+use easel_net::math::{sin_cos, Vec3};
 use easel_net::Result;
 use serde_json::Value;
 use std::f32::consts::{PI, TAU};
@@ -79,9 +79,10 @@ fn arc(from: f32, to: f32, center: f32) -> Vec<(f32, f32)> {
     (0..=steps)
         .map(|step| {
             let angle = from + (to - from) * step as f32 / steps as f32;
+            let (sin, cos) = sin_cos(angle);
             // Not quite 0 at the bottom otherwise.
-            let radius = if angle >= PI { 0.0 } else { 0.5 * angle.sin() };
-            (radius, center + 0.5 * angle.cos())
+            let radius = if angle >= PI { 0.0 } else { 0.5 * sin };
+            (radius, center + 0.5 * cos)
         })
         .collect()
 }
@@ -91,7 +92,7 @@ fn revolve(outline: &[(f32, f32)]) -> Geometry {
     let mut geometry = Geometry::default();
     for &(radius, height) in outline {
         for side in 0..SIDES {
-            let (sin, cos) = (TAU * side as f32 / SIDES as f32).sin_cos();
+            let (sin, cos) = sin_cos(TAU * side as f32 / SIDES as f32);
             geometry.vertices.push([radius * sin, height, radius * cos]);
         }
     }

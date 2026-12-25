@@ -78,9 +78,15 @@ pub fn rotate(rotation: Quat, v: Vec3) -> Vec3 {
     add(add(v, scale(t, rotation[3])), cross(axis, t))
 }
 
+/// Of an angle in radians. Unlike `f32::sin_cos`, which asks the system, it gives the same bits on every
+/// computer and in the page.
+pub fn sin_cos(radians: f32) -> (f32, f32) {
+    libm::sincosf(radians)
+}
+
 /// Euler angles in degrees, as scene files and PlayCanvas have them.
 pub fn from_euler(degrees: Vec3) -> Quat {
-    let half = |angle: f32| (angle.to_radians() * 0.5).sin_cos();
+    let half = |angle: f32| sin_cos(angle.to_radians() * 0.5);
     let (sx, cx) = half(degrees[0]);
     let (sy, cy) = half(degrees[1]);
     let (sz, cz) = half(degrees[2]);
@@ -94,7 +100,7 @@ pub fn from_euler(degrees: Vec3) -> Quat {
 
 /// A rotation around the Y axis, for characters.
 pub fn from_yaw(radians: f32) -> Quat {
-    let (sin, cos) = (radians * 0.5).sin_cos();
+    let (sin, cos) = sin_cos(radians * 0.5);
     [0.0, sin, 0.0, cos]
 }
 
