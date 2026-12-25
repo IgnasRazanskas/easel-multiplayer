@@ -1,5 +1,6 @@
 use crate::movement::Movements;
 use crate::packages::Packages;
+use crate::scene::Pose;
 use crate::scope::Scope;
 use crate::world::World;
 use easel_net::{ObjectId, PlayerId, Value};
@@ -137,7 +138,8 @@ pub trait Scripts {
     fn flush(&mut self, world: &mut World) {}
 
     fn spawned(&mut self, world: &mut World, id: ObjectId) {}
-    fn despawned(&mut self, world: &mut World, id: ObjectId) {}
+    /// * `last` - Where it was, with the scale that [`World::scale`] gave.
+    fn despawned(&mut self, world: &mut World, id: ObjectId, last: Pose) {}
     fn owner_changed(&mut self, world: &mut World, id: ObjectId, old: PlayerId) {}
 
     /// * `other` - 0 for scenery. It can be despawned already when a touch ends.

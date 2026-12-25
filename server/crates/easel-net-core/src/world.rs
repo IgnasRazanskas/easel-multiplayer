@@ -99,7 +99,8 @@ pub enum Audience {
 #[derive(Debug)]
 pub(crate) enum Event {
     Spawned(ObjectId),
-    Despawned(ObjectId),
+    /// With where it was, and its scale relative to its parent.
+    Despawned(ObjectId, Pose),
     OwnerChanged(ObjectId, PlayerId),
     Touched(Touch),
     Rpc {
@@ -129,6 +130,8 @@ pub struct Place {
 
 struct Object {
     source: Source,
+    /// In the scene or prefab.
+    file_id: String,
     name: String,
     /// What the scripts of the same file name in their attributes, by the ids there.
     places: Arc<HashMap<String, Named>>,
@@ -197,7 +200,7 @@ pub struct World {
     late_steps: Tick,
     objects: BTreeMap<ObjectId, Object>,
     players: BTreeMap<PlayerId, PlayerInfo>,
-    spawn_points: Vec<Pose>,
+    spawn_points: Vec<Place>,
     next_spawn_point: usize,
     last_id: ObjectId,
     tick: u64,
@@ -239,7 +242,13 @@ impl World {
         let poses = file.poses(None)?;
         for object in file.enabled() {
             if object.tags.iter().any(|tag| tag == SPAWN_POINT) {
-                world.spawn_points.push(poses[&object.id]);
+                let pose = poses[&object.id];
+                world.spawn_points.push(Place {
+                    name: object.name.clone(),
+                    inside: None,
+                    position: pose.position,
+                    rotation: pose.rotation,
+                });
             }
         }
         let plan = world.loader.plan(&file, None)?;
@@ -314,13 +323,18 @@ impl World {
     }
 
     /// Takes turns between the spawn points of the scene.
-    pub fn next_spawn_point(&mut self) -> Pose {
+    pub fn next_spawn_point(&mut self) -> Place {
         if self.spawn_points.is_empty() {
-            return Pose::default();
+            return Place {
+                name: String::new(),
+                inside: None,
+                position: [0.0; 3],
+                rotation: NO_ROTATION,
+            };
         }
-        let point = self.spawn_points[self.next_spawn_point % self.spawn_points.len()];
+        let index = self.next_spawn_point % self.spawn_points.len();
         self.next_spawn_point += 1;
-        point
+        self.spawn_points[index].clone()
     }
 
     /// Removes an object from all games. One of the scene is hidden there.
@@ -339,7 +353,11 @@ impl World {
         }
         self.outbox
             .push((Audience::All, ServerMessage::Despawn { id }));
-        self.events.push_back(Event::Despawned(id));
+        let last = Pose {
+            scale: object.scale,
+            ..object.pose
+        };
+        self.events.push_back(Event::Despawned(id, last));
     }
 
     pub fn exists(&self, id: ObjectId) -> bool {
@@ -397,8 +415,17 @@ impl World {
         object.map_or(&NULL, |object| &object.scripts)
     }
 
-    /// What an attribute of a script on this object names, if that is not networked. None if there is no
-    /// such object, or what it was in is gone.
+    /// The networked object that an attribute of a script on this object names, by its id in the same scene or
+    /// prefab. None if it is not networked, or gone.
+    pub fn named(&self, id: ObjectId, file_id: &str) -> Option<ObjectId> {
+        let object = self.objects.get(&id)?;
+        match &object.source {
+            Source::Scene(_) => self.scene_object(file_id),
+            Source::Prefab(_) => (object.file_id == file_id).then_some(id),
+        }
+    }
+
+    /// The same for what is not networked. None if there is no such object, or what it was in is gone.
     ///
     /// * `file_id` - What the attribute has, the id of an object in the same scene or prefab.
     pub fn place(&self, id: ObjectId, file_id: &str) -> Option<Place> {
@@ -576,6 +603,12 @@ impl World {
         }
     }
 
+    /// Its scale relative to its parent.
+    pub fn scale(&self, id: ObjectId) -> Vec3 {
+        let object = self.objects.get(&id);
+        object.map_or([1.0; 3], |object| object.scale)
+    }
+
     /// Sets the scale relative to its parent. Colliders keep their size.
     pub fn set_scale(&mut self, id: ObjectId, scale: Vec3) {
         if let Some(object) = self.objects.get_mut(&id) {
@@ -691,6 +724,7 @@ impl World {
                 let drive = self.drive(&part, &settings);
                 let object = Object {
                     source: source(&part.id),
+                    file_id: part.id.clone(),
                     name: part.name.clone(),
                     places: places.clone(),
                     settings,

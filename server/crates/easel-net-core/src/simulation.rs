@@ -2,6 +2,7 @@ use crate::code::{Behaviour, Code, Component, Contact, Game, Scripts, System};
 use crate::config::Config;
 use crate::files::Files;
 use crate::physics::{Touch, STEP};
+use crate::scene::Pose;
 use crate::scope::Scope;
 use crate::world::{Audience, Event, World};
 use easel_net::packet::{Answer, Inputs};
@@ -288,7 +289,7 @@ impl Simulation {
         while let Some(event) = self.world.events.pop_front() {
             match event {
                 Event::Spawned(id) => self.spawned(id),
-                Event::Despawned(id) => self.despawned(id),
+                Event::Despawned(id, last) => self.despawned(id, last),
                 Event::OwnerChanged(id, old) => {
                     self.with_components(id, None, |c, world| c.owner_changed(world, id, old));
                     self.with_scripts(|s, world| s.owner_changed(world, id, old));
@@ -338,11 +339,11 @@ impl Simulation {
         self.with_behaviour(id, |behaviour, world| behaviour.spawned(world, id));
     }
 
-    fn despawned(&mut self, id: ObjectId) {
+    fn despawned(&mut self, id: ObjectId, last: Pose) {
         for Attached { package, mut code } in self.components.remove(&id).into_iter().flatten() {
             code.despawned(&mut self.world.scope(&package), id);
         }
-        self.with_scripts(|scripts, world| scripts.despawned(world, id));
+        self.with_scripts(|scripts, world| scripts.despawned(world, id, last));
         if let Some(mut behaviour) = self.behaviours.remove(&id) {
             behaviour.despawned(&mut self.world, id);
         }

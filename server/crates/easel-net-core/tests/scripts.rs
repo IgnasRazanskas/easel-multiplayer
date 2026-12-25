@@ -2,8 +2,8 @@
 
 use easel_net::{ClientMessage, PlayerInfo, RpcTarget, ServerMessage, Vars};
 use easel_net_core::{
-    json, Code, Config, Contact, Game, ObjectId, Packages, PlayerId, Scripts, Simulation, Spawn,
-    Value, World,
+    json, Code, Config, Contact, Game, ObjectId, Packages, PlayerId, Pose, Scripts, Simulation,
+    Spawn, Value, World,
 };
 use std::sync::{Arc, Mutex};
 
@@ -35,8 +35,9 @@ impl Scripts for Heard {
         self.write(format!("sees {:?}", hit.map(|hit| hit.object)));
     }
 
-    fn despawned(&mut self, _: &mut World, id: ObjectId) {
-        self.write(format!("despawned {id}"));
+    fn despawned(&mut self, _: &mut World, id: ObjectId, last: Pose) {
+        let [x, y, z] = last.position;
+        self.write(format!("despawned {id} at {x} {y} {z} in size {}", last.scale[0]));
     }
 
     fn touched(&mut self, _: &mut World, id: ObjectId, other: ObjectId, touch: Contact) {
@@ -114,10 +115,13 @@ fn tells_scripts_about_objects_and_players() {
     assert!(told.contains(&"spawned Bag []".to_string()), "{told:?}");
     assert!(told.contains(&format!("{chair} touches {bag}")), "{told:?}");
 
+    game.world_mut().teleport(bag, [9.0, 1.0, 2.0], [0.0, 0.0, 0.0, 1.0]);
+    game.world_mut().set_scale(bag, [3.0; 3]);
     game.world_mut().despawn(bag);
     game.tick();
     let told = take(&heard);
-    assert!(told.contains(&format!("despawned {bag}")), "{told:?}");
+    let last = format!("despawned {bag} at 9 1 2 in size 3");
+    assert!(told.contains(&last), "{told:?}");
     assert!(told.contains(&format!("{chair} leaves {bag}")), "{told:?}");
 }
 
@@ -185,10 +189,15 @@ fn knows_the_places_that_scripts_name() {
     assert_eq!((exit.inside, exit.position), (None, [1.0, 2.0, 3.0]));
     assert_eq!(world.place(chair, "gun"), None); // an object of the network
     assert_eq!(world.place(chair, "tree"), None); // nothing names it
+    assert_eq!(world.named(chair, "gun"), world.scene_object("gun"));
+    assert_eq!(world.named(chair, "exit"), None);
 
     let gun = world.spawn(Spawn::new(PREFAB).at([9.0; 3])).unwrap();
     let muzzle = world.place(gun, "muzzle").unwrap();
     assert_eq!(muzzle.inside, Some(gun));
+    // Not the one of the scene, which has the same id in its file.
+    assert_eq!(world.named(gun, "gun"), Some(gun));
+    assert_eq!(world.named(gun, "chair"), None);
     assert!((muzzle.position[2] + 2.0).abs() < 0.001, "{muzzle:?}");
 }
 
