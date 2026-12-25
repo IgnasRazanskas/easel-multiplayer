@@ -41,7 +41,7 @@ pub struct App {
     relays: HashMap<String, Arc<LazyRelay>>,
 }
 
-type MakeRelay = dyn Fn() -> Result<Box<dyn Relay>> + Send + Sync;
+type MakeRelay = dyn Fn(&Config) -> Result<Box<dyn Relay>> + Send + Sync;
 
 /// A relay that starts when it is first needed, because the player may not have its service.
 struct LazyRelay {
@@ -50,10 +50,14 @@ struct LazyRelay {
 }
 
 impl LazyRelay {
-    fn with<T>(&self, action: impl FnOnce(&mut dyn Relay) -> Result<T>) -> Result<T> {
+    fn with<T>(
+        &self,
+        config: &Config,
+        action: impl FnOnce(&mut dyn Relay) -> Result<T>,
+    ) -> Result<T> {
         let mut relay = self.relay.lock().map_err(|_| "The relay crashed")?;
         if relay.is_none() {
-            *relay = Some((self.make)()?);
+            *relay = Some((self.make)(config)?);
         }
         match relay.as_mut() {
             Some(relay) => action(relay.as_mut()),
@@ -120,12 +124,13 @@ impl App {
     /// Adds a service that players can join over. It starts when somebody uses it.
     ///
     /// * `name` - What games give `network.host({ relay })`, and what its addresses start with.
+    /// * `make` - Gets what `server.json` says.
     pub fn relay<R: Relay + 'static>(
         mut self,
         name: &str,
-        make: impl Fn() -> Result<R> + Send + Sync + 'static,
+        make: impl Fn(&Config) -> Result<R> + Send + Sync + 'static,
     ) -> Self {
-        let make = move || -> Result<Box<dyn Relay>> { Ok(Box::new(make()?)) };
+        let make = move |config: &Config| -> Result<Box<dyn Relay>> { Ok(Box::new(make(config)?)) };
         let relay = LazyRelay {
             make: Box::new(make),
             relay: Mutex::new(None),
@@ -142,16 +147,25 @@ impl App {
     }
 
     /// Opens a server on this computer to players of a relay.
-    pub(crate) fn host_over(&self, name: &str) -> Result<Box<dyn ServerTransport>> {
-        self.find_relay(name)?.with(|relay| relay.host())
+    pub(crate) fn host_over(
+        &self,
+        name: &str,
+        config: &Config,
+    ) -> Result<Box<dyn ServerTransport>> {
+        self.find_relay(name)?.with(config, |relay| relay.host())
     }
 
     /// Connects to an address of a relay, such as `steam://76561197960287930`.
-    pub(crate) fn join_over(&self, address: &str) -> Result<Box<dyn ClientTransport>> {
+    pub(crate) fn join_over(
+        &self,
+        address: &str,
+        config: &Config,
+    ) -> Result<Box<dyn ClientTransport>> {
         let (name, _) = address
             .split_once("://")
             .ok_or_else(|| format!("{address} is not the address of a game"))?;
-        self.find_relay(name)?.with(|relay| relay.join(address))
+        self.find_relay(name)?
+            .with(config, |relay| relay.join(address))
     }
 
     /// Makes a server without the command line, for tests or another program.
@@ -201,7 +215,7 @@ impl App {
         let port = transport.port();
         let mut transports: Vec<Box<dyn ServerTransport>> = vec![Box::new(transport)];
         if let Some(relay) = &arguments.relay {
-            transports.push(self.host_over(relay)?);
+            transports.push(self.host_over(relay, &config)?);
         }
         let mut server = self.server(&config, transports)?;
         println!("{} is open on port {port}", config.scene);

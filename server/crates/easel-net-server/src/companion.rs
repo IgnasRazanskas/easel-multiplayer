@@ -122,7 +122,7 @@ fn may_connect(origin: Option<&str>, allowed: &[String]) -> bool {
 fn serve(accepted: Accepted, app: &App, config: Config) {
     let mut socket = accepted.socket;
     if let Some(address) = accepted.path.strip_prefix(JOIN) {
-        return join(socket, app, &decode_percent(address));
+        return join(socket, app, &config, &decode_percent(address));
     }
     let Some(request) = wait_for_request(&mut socket) else {
         return socket.close_and_wait("The game did not say what it wants.");
@@ -146,8 +146,8 @@ fn serve(accepted: Accepted, app: &App, config: Config) {
 }
 
 /// Passes packets on between a game and a server that it can only reach over a relay.
-fn join(mut socket: Socket, app: &App, address: &str) {
-    let mut relay = match app.join_over(address) {
+fn join(mut socket: Socket, app: &App, config: &Config, address: &str) {
+    let mut relay = match app.join_over(address, config) {
         Ok(relay) => relay,
         Err(error) => {
             eprintln!("Cannot join {address}: {error}");
@@ -240,7 +240,7 @@ fn host(app: &App, mut config: Config, request: Request) -> Result<(Server, Stri
         transports.push(Box::new(WebSocketServer::bind(&config.listen)?));
     }
     if let Some(relay) = relay {
-        transports.push(app.host_over(&relay)?);
+        transports.push(app.host_over(&relay, &config)?);
     }
     Ok((app.server(&config, transports)?, address))
 }
@@ -300,7 +300,7 @@ mod tests {
             public: folder.clone(),
             ..Config::default()
         };
-        let app = App::new(|| NoRules).relay("memory", || {
+        let app = App::new(|| NoRules).relay("memory", |_| {
             let (server, network) = MemoryNetwork::create();
             Ok(MemoryRelay {
                 server: Some(server),

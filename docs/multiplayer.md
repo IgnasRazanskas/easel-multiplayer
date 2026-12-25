@@ -370,6 +370,7 @@ Other options are `--config <file>`, `--public <folder>`, `--scene <path>`, `--s
 | `lateInputs`   | `0.3`                      | Seconds that the server takes [late inputs](prediction.md#late-and-lost-inputs) of predicted characters, from 0 to 1     |
 | `packages`     | `{}`                       | Folders of packages by their names, relative to `server.json`, like `--package`: `{ "inventory": "../../inventory" }`    |
 | `sendRate`     | `20`                       | How often changes are sent, in times per second, up to 60                                                                |
+| `steamApp`     | `480`                      | The number of the game on [Steam](#steam). 480 is for tests                                                              |
 
 Other fields are an error. `server.json` is looked for in the current folder, then next to the program.
 
@@ -624,9 +625,9 @@ either. For it to work:
 
 1. Build the server with the feature `steam`: `cargo run --features steam -- companion`, or
    `cargo build --release --features steam`.
-2. Set `STEAM_APP` in `server/src/main.rs` to the number of the game on Steam. 480 is for tests: every account has it, and
-   friends see that you play Spacewar. A `main.rs` without it needs `.relay("steam", || easel_net_steam::Steam::start(480))` on the `App`,
-   and `Cargo.toml` the feature and dependency of a new server.
+2. Set `"steamApp"` in `server/server.json` to the number of the game on Steam. 480 is for tests: every account has it, and
+   friends see that you play Spacewar. A `main.rs` without Steam needs `.relay("steam", |config| easel_net_steam::Steam::start(config.steam_app))`
+   on the `App`, and `Cargo.toml` the feature and dependency of a new server.
 3. The companion runs on the computers of **all** players, also of those who only join, because a page
    cannot talk to Steam. `connect` with a `steam://` address goes through it.
 4. Steam runs there too, signed in with an account that owns the game.

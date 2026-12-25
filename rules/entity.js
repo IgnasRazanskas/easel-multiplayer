@@ -268,6 +268,7 @@ class RulesScripts {
 /** An entity as rules see it, with the names of PlayCanvas and Easel for what a server has. */
 export class RulesEntity extends RulesPlace {
   #events;
+  #isDestroyed = false;
   #scripts = new RulesScripts();
   /** @type {object[]} */
   scripts = [];
@@ -305,7 +306,7 @@ export class RulesEntity extends RulesPlace {
   }
 
   get enabled() {
-    return this.network.isSpawned;
+    return this.network.isSpawned && !this.#isDestroyed;
   }
 
   set enabled(_) {
@@ -360,7 +361,9 @@ export class RulesEntity extends RulesPlace {
     this.host.setScale(this.id, x, y, z);
   }
 
+  /** It goes when the function that runs now is done. */
   destroy() {
+    this.#isDestroyed = true;
     this.host.despawn(this.id);
   }
 

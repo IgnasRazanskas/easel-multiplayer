@@ -144,8 +144,12 @@ export class FakeGame implements NetworkGame {
     for (const { id, components } of objects) {
       const entity = entities.get(id)!;
       for (const { type, ...data } of components) {
-        if (type === 'transform')
-          entity.setPosition(...(data['position'] as [number, number, number]));
+        if (type === 'transform') {
+          const [x, y, z] = data['position'] as [number, number, number];
+          entity.setPosition(x, y, z);
+          const [pitch, yaw, roll] = (data['rotation'] ?? [0, 0, 0]) as [number, number, number];
+          entity.setEulerAngles(pitch, yaw, roll);
+        }
         if (type === 'rigidbody') {
           const body = new FakeBody(entity, 9.81 * ((data['gravityScale'] as number) ?? 1));
           this.bodies.push(body);

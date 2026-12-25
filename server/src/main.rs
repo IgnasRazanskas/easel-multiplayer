@@ -4,16 +4,14 @@ use easel_net_server::math::Vec3;
 use easel_net_server::{json, App, Behaviour, Game, ObjectId, PlayerId, Value, World};
 use std::process::ExitCode;
 
-/// The number of the game on Steam. 480 is for tests, and works with every account.
-#[cfg(feature = "steam")]
-const STEAM_APP: u32 = 480;
-
 fn main() -> ExitCode {
     let app = App::new(|| MyGame)
         // The name is what a Network Object has as its Behaviour.
         .behaviour("lift", Lift::default);
     #[cfg(feature = "steam")]
-    let app = app.relay("steam", || easel_net_steam::Steam::start(STEAM_APP));
+    let app = app.relay("steam", |config| {
+        easel_net_steam::Steam::start(config.steam_app)
+    });
     app.run()
 }
 

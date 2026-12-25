@@ -27,6 +27,8 @@ pub struct Config {
     /// Seconds that what a player of a predicted character does can be late and still count. More help
     /// players with bad connections, and let others see them corrected further back.
     pub late_inputs: f32,
+    /// The number of the game on Steam. 480 is for tests, and works with every account.
+    pub steam_app: u32,
 }
 
 impl Default for Config {
@@ -41,6 +43,7 @@ impl Default for Config {
             max_players: 16,
             send_rate: 20,
             late_inputs: 0.3,
+            steam_app: 480,
         }
     }
 }
