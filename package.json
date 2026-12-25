@@ -21,7 +21,8 @@
       "files",
       "build",
       "ai"
-    ]
+    ],
+    "prepare": "prepare.mjs"
   },
   "scripts": {
     "test": "vitest run",

@@ -9,7 +9,7 @@ import {
   OLD_SERVER,
   PAGE_CRATE,
   whatIsMissing,
-} from '../movement-build.js';
+} from '../movement-build.mjs';
 import { describeProblem, NEEDS_RUST } from './cargo';
 import type { Easel } from './easel';
 import { SERVER } from './server-files';

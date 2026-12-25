@@ -14,7 +14,7 @@ import {
   OLD_SERVER,
   PAGE_CRATE,
   whatIsMissing,
-} from './movement-build.js';
+} from './movement-build.mjs';
 
 const DOCUMENT = /\.(?:scene|prefab)\.json$/;
 

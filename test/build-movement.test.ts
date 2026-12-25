@@ -1,7 +1,7 @@
 import { beforeEach, expect, it, vi } from 'vitest';
 import type { RunOptions } from '../editor/easel';
 import { buildMovement } from '../editor/movement';
-import { BUILT, hasMovement, MOVEMENT, PAGE_CRATE } from '../movement-build.js';
+import { BUILT, hasMovement, MOVEMENT, PAGE_CRATE } from '../movement-build.mjs';
 import { FakeEasel } from './fake-easel';
 
 const document = (network: object): string =>

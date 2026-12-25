@@ -3,7 +3,7 @@ import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { delimiter, join } from 'node:path';
-import { ADD_TARGET, BUILD, BUILD_ENV, BUILT } from '../movement-build.js';
+import { ADD_TARGET, BUILD, BUILD_ENV, BUILT } from '../movement-build.mjs';
 
 const server = join(import.meta.dirname, '../server');
 // Where rustup puts Cargo, as not every terminal knows it.

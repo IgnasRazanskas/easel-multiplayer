@@ -1,6 +1,6 @@
 /**
  * Predicted movement is Rust code that games run as WebAssembly. This is how to build it, for the editor
- * (`editor/movement.ts`) and for `npm run dev` and `npm run build` (`prepare.js`).
+ * (`editor/movement.ts`) and for `npm run dev` and `npm run build` (`prepare.mjs`).
  */
 
 const TRIPLE = 'wasm32-unknown-unknown';
