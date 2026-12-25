@@ -1,21 +1,21 @@
 use crate::config::Config;
 use crate::files::Files;
-use crate::mesh::Geometry;
+use crate::loader::{Loader, Planned, Source};
+use crate::map::{seconds, Map, Tick, Track};
+use crate::movement::{Kind, Movements, Path, Settings};
 use crate::packages::ComponentTypes;
 use crate::physics::{Body, BodyParts, Physics, Touch, STEP};
-use crate::scene::{
-    BodyType, Character, Collider, Joint, MeshRenderer, NetworkObject, Pose, Rigidbody, SceneFile,
-    Shape,
-};
+use crate::predicted::Predicted;
+use crate::scene::{BodyType, NetworkObject, Pose};
 use easel_net::math::{
     add, inverse, is_finite, normalize_rotation, rotate, sub, turn, Quat, Vec3, NO_ROTATION,
 };
+use easel_net::packet::{Answer, Inputs};
 use easel_net::{
     Authority, ObjectId, PlayerId, PlayerInfo, Result, ServerMessage, SpawnData, Transform, Value,
     Vars,
 };
 use std::collections::{BTreeMap, HashMap, VecDeque};
-use std::sync::Arc;
 
 /// Objects at rest are sent this often too, in seconds, in case the last packet got lost.
 const REFRESH: f64 = 1.0;
@@ -108,10 +108,11 @@ pub(crate) enum Event {
     },
 }
 
-#[derive(Clone, Debug)]
-enum Source {
-    Prefab(String),
-    Scene(String),
+/// What moves an object that games predict.
+enum Drive {
+    Character(Predicted),
+    /// With where it starts.
+    Path(Box<dyn Path>, Pose),
 }
 
 struct Object {
@@ -125,6 +126,7 @@ struct Object {
     pose: Pose,
     /// Relative to its parent.
     scale: Vec3,
+    drive: Option<Drive>,
     body: Option<Body>,
     parts: Vec<Part>,
     vars: Vars,
@@ -153,37 +155,22 @@ struct Sent {
     repeats: i32,
 }
 
-/// An object of a file that was read completely, so that nothing can go wrong when it is built.
-struct Planned {
-    id: String,
-    name: String,
-    pose: Pose,
-    scale: Vec3,
-    network: Option<NetworkObject>,
-    components: HashMap<String, Value>,
-    /// The networked object that it is or that it is in, by its id in the file.
-    inside: Option<String>,
-    rigidbody: Option<Rigidbody>,
-    collider: Option<Collider>,
-    character: Option<Character>,
-    joint: Option<Joint>,
-    geometry: Option<Arc<Geometry>>,
-}
-
 /// Everything in the game, and what game code changes it with. Players see each change.
 ///
 /// Objects have numbers that are never used again. It is no error to use one that is gone: changes
 /// do nothing, and what is asked about it is zero or [`Value::Null`].
 pub struct World {
-    files: Files,
-    types: ComponentTypes,
+    loader: Loader,
     scene: String,
     player_prefab: Option<String>,
     physics: Physics,
+    movements: Movements,
+    /// Only there if something is predicted.
+    map: Option<Map>,
+    /// Steps that an input can be late.
+    late_steps: Tick,
     objects: BTreeMap<ObjectId, Object>,
     players: BTreeMap<PlayerId, PlayerInfo>,
-    prefabs: HashMap<String, Arc<SceneFile>>,
-    meshes: HashMap<String, Arc<Geometry>>,
     spawn_points: Vec<Pose>,
     next_spawn_point: usize,
     last_id: ObjectId,
@@ -194,19 +181,24 @@ pub struct World {
 }
 
 impl World {
-    pub(crate) fn new(config: &Config, types: ComponentTypes) -> Result<Self> {
-        let files = Files::new(config);
-        let file = SceneFile::load(&files, &config.scene)?;
+    pub(crate) fn new(
+        config: &Config,
+        files: Files,
+        types: ComponentTypes,
+        movements: Movements,
+    ) -> Result<Self> {
+        let loader = Loader::new(files, types);
+        let file = loader.scene(&config.scene)?;
         let mut world = Self {
-            files,
-            types,
+            loader,
             scene: config.scene.clone(),
             player_prefab: config.player_prefab.clone(),
             physics: Physics::new(file.settings.gravity),
+            movements,
+            map: None,
+            late_steps: (config.late_inputs.clamp(0.0, 1.0) / STEP).round() as Tick,
             objects: BTreeMap::new(),
             players: BTreeMap::new(),
-            prefabs: HashMap::new(),
-            meshes: HashMap::new(),
             spawn_points: Vec::new(),
             next_spawn_point: 0,
             last_id: 0,
@@ -221,7 +213,7 @@ impl World {
                 world.spawn_points.push(poses[&object.id]);
             }
         }
-        let plan = world.plan(&file, None)?;
+        let plan = world.loader.plan(&file, None)?;
         world.build(plan, 0, &Vars::new(), |id| Source::Scene(id.to_string()));
         Ok(world)
     }
@@ -259,14 +251,7 @@ impl World {
         if spawn.owner != 0 && !self.players.contains_key(&spawn.owner) {
             return Err(format!("Player {}, who should own {path}, is not here", spawn.owner).into());
         }
-        let file = match self.prefabs.get(path) {
-            Some(file) => file.clone(),
-            None => {
-                let file = Arc::new(SceneFile::load(&self.files, path)?);
-                self.prefabs.insert(path.clone(), file.clone());
-                file
-            }
-        };
+        let file = self.loader.prefab(path)?;
         let first = file.objects.first().filter(|object| object.enabled);
         let first = first.ok_or_else(|| format!("{path} is empty or disabled"))?;
         let mut root = first.pose()?;
@@ -274,7 +259,7 @@ impl World {
         if let Some(rotation) = spawn.rotation {
             root.rotation = rotation;
         }
-        let plan = self.plan(&file, Some(root))?;
+        let plan = self.loader.plan(&file, Some(root))?;
         let source = |_: &str| Source::Prefab(spawn.prefab.clone());
         Ok(self.build(plan, spawn.owner, &spawn.vars, source))
     }
@@ -319,6 +304,9 @@ impl World {
         }
         if let Some(body) = object.body {
             self.physics.remove(body);
+        }
+        if let Some(map) = &mut self.map {
+            map.remove(id);
         }
         self.outbox
             .push((Audience::All, ServerMessage::Despawn { id }));
@@ -399,8 +387,11 @@ impl World {
         object.input = Value::Null;
         object.input_seq = 0;
         object.sent = None;
+        if let Some(Drive::Character(predicted)) = &mut object.drive {
+            predicted.forget_inputs();
+        }
         if let Some(body) = object.body {
-            self.physics.set_remote(body, object.is_moved_by_owner());
+            self.physics.set_remote(body, object.is_follower());
         }
         self.outbox
             .push((Audience::All, ServerMessage::Owner { id, owner }));
@@ -476,6 +467,7 @@ impl World {
     pub fn set_position(&mut self, id: ObjectId, position: Vec3) {
         if let Some(object) = self.objects.get_mut(&id) {
             object.pose.position = position;
+            object.put(false);
             object.place(&mut self.physics);
         }
     }
@@ -486,6 +478,7 @@ impl World {
         };
         if let Some(object) = self.objects.get_mut(&id) {
             object.pose.rotation = rotation;
+            object.put(false);
             // A character is turned with the next step.
             if !object.body.is_some_and(|body| self.physics.is_character(body)) {
                 object.place(&mut self.physics);
@@ -500,6 +493,7 @@ impl World {
             object.pose.position = position;
             object.pose.rotation = normalize_rotation(rotation).unwrap_or(NO_ROTATION);
             object.jumped = true;
+            object.put(true);
             let rotation = object.pose.rotation;
             if let Some(body) = object.body {
                 self.physics.teleport(body, position, rotation);
@@ -563,8 +557,12 @@ impl World {
     }
 
     pub fn is_grounded(&self, id: ObjectId) -> bool {
-        self.body(id)
-            .is_some_and(|body| self.physics.is_grounded(body))
+        let object = self.objects.get(&id);
+        match object.map(|object| (&object.drive, object.body)) {
+            Some((Some(Drive::Character(predicted)), _)) => predicted.is_grounded(),
+            Some((_, Some(body))) => self.physics.is_grounded(body),
+            _ => false,
+        }
     }
 
     /// The nearest thing on a line.
@@ -584,81 +582,6 @@ impl World {
 
     // --- For the server --------------------------------------------------------------------------
 
-    fn plan(&mut self, file: &SceneFile, root: Option<Pose>) -> Result<Vec<Planned>> {
-        let poses = file.poses(root)?;
-        let mut plan: Vec<Planned> = Vec::new();
-        let mut roots: HashMap<&str, String> = HashMap::new();
-        for object in file.enabled() {
-            // Only the root of a prefab is an object of the network.
-            let network: Option<NetworkObject> = match (root, plan.is_empty()) {
-                (None, _) => object.component("network-object")?,
-                (Some(_), true) => Some(object.component("network-object")?.unwrap_or_default()),
-                (Some(_), false) => None,
-            };
-            let inside = if network.is_some() {
-                Some(object.id.clone())
-            } else {
-                let parent = object.parent.as_deref();
-                parent.and_then(|id| roots.get(id)).cloned()
-            };
-            if let Some(root) = &inside {
-                roots.insert(&object.id, root.clone());
-            }
-            let components = if network.is_some() {
-                self.types.read(&object.name, &object.components)
-            } else {
-                if let Some(kind) = self.types.needs_network(&object.components) {
-                    eprintln!(
-                        "\"{}\" has the component \"{kind}\" but is no Network Object, so the server leaves it out",
-                        object.name
-                    );
-                }
-                HashMap::new()
-            };
-            let collider = object.collider()?;
-            let geometry = match collider {
-                Some(Collider {
-                    shape: Shape::ConvexHull | Shape::TriangleMesh,
-                    ..
-                }) => self.geometry(object.component("mesh-renderer")?),
-                _ => None,
-            };
-            plan.push(Planned {
-                id: object.id.clone(),
-                name: object.name.clone(),
-                pose: poses[&object.id],
-                scale: object.pose()?.scale,
-                network,
-                components,
-                inside,
-                rigidbody: object.component("rigidbody")?,
-                collider,
-                character: object.component("character-controller")?,
-                joint: object.component("joint")?,
-                geometry,
-            });
-        }
-        Ok(plan)
-    }
-
-    fn geometry(&mut self, renderer: Option<MeshRenderer>) -> Option<Arc<Geometry>> {
-        let mesh = renderer?.mesh;
-        if let Some(geometry) = self.meshes.get(&mesh) {
-            return Some(geometry.clone());
-        }
-        match Geometry::load(&self.files, &mesh) {
-            Ok(geometry) => {
-                let geometry = Arc::new(geometry);
-                self.meshes.insert(mesh, geometry.clone());
-                Some(geometry)
-            }
-            Err(error) => {
-                eprintln!("{error}");
-                None
-            }
-        }
-    }
-
     /// Creates what was planned. Gives the number of the first networked object, or 0.
     fn build(
         &mut self,
@@ -673,10 +596,11 @@ impl World {
         let mut joints = Vec::new();
         for part in plan {
             let is_networked = part.network.is_some();
-            if let Some(settings) = part.network {
+            if let Some(settings) = part.network.clone() {
                 self.last_id += 1;
                 ids.insert(part.id.clone(), self.last_id);
                 spawned.push(self.last_id);
+                let drive = self.drive(&part, &settings);
                 let object = Object {
                     source: source(&part.id),
                     name: part.name.clone(),
@@ -685,6 +609,7 @@ impl World {
                     owner,
                     pose: part.pose,
                     scale: part.scale,
+                    drive,
                     body: None,
                     parts: Vec::new(),
                     vars: vars.clone(),
@@ -723,7 +648,7 @@ impl World {
             if let Some(object) = id.and_then(|id| self.objects.get_mut(&id)) {
                 if is_networked {
                     object.body = Some(body);
-                    self.physics.set_remote(body, object.is_moved_by_owner());
+                    self.physics.set_remote(body, object.is_follower());
                 } else {
                     let back = inverse(object.pose.rotation);
                     let offset = sub(part.pose.position, object.pose.position);
@@ -750,6 +675,7 @@ impl World {
                 _ => eprintln!("The joint of \"{name}\" needs two different physics bodies"),
             }
         }
+        self.add_to_map(&spawned);
         for &id in &spawned {
             if let Some(object) = self.spawn_data(id) {
                 self.outbox
@@ -760,11 +686,66 @@ impl World {
         spawned.first().copied().unwrap_or(0)
     }
 
+    /// What the Predicted Movement of an object says.
+    fn drive(&self, part: &Planned, settings: &NetworkObject) -> Option<Drive> {
+        if settings.movement.is_empty() {
+            return None;
+        }
+        let problem = match self.movements.get(&settings.movement) {
+            _ if settings.authority == Authority::Owner => "only works with the authority Server",
+            None => "is not there. Look for its name in server/movement",
+            Some(Kind::Movement(_)) if part.character.is_none() => "needs a Character Controller",
+            Some(Kind::Movement(make)) => {
+                let movement = make(&Settings(&part.components));
+                let place = (part.pose.position, part.pose.rotation);
+                let predicted = Predicted::new(movement, self.tick as Tick, place);
+                return Some(Drive::Character(predicted));
+            }
+            Some(Kind::Path(make)) => {
+                return Some(Drive::Path(make(&Settings(&part.components)), part.pose));
+            }
+        };
+        let (name, movement) = (&part.name, &settings.movement);
+        eprintln!("The predicted movement \"{movement}\" of \"{name}\" {problem}");
+        None
+    }
+
+    /// Keeps the map of predicted movement up to date, if there is any in this game.
+    fn add_to_map(&mut self, new: &[ObjectId]) {
+        let is_new = self.map.is_none();
+        if is_new {
+            let is_driven = |id| self.objects.get(id).is_some_and(|o| o.drive.is_some());
+            if !new.iter().any(is_driven) {
+                return;
+            }
+            match Map::new(&mut self.loader, &self.scene) {
+                Ok(map) => self.map = Some(map),
+                Err(error) => return eprintln!("Nothing is predicted: {error}"),
+            }
+        }
+        let Some(map) = &mut self.map else {
+            return;
+        };
+        for (&id, object) in &self.objects {
+            if is_new || new.contains(&id) {
+                let place = (object.pose.position, object.pose.rotation);
+                let track = Track::known(self.tick as Tick, place);
+                if let Err(error) = map.add(&mut self.loader, &object.source, id, place, track) {
+                    eprintln!("Predicted characters go through \"{}\": {error}", object.name);
+                }
+            }
+        }
+    }
+
     fn spawn_data(&self, id: ObjectId) -> Option<SpawnData> {
         let object = self.objects.get(&id)?;
         let (prefab, scene) = match &object.source {
             Source::Prefab(path) => (Some(path.clone()), None),
             Source::Scene(id) => (None, Some(id.clone())),
+        };
+        let start = match &object.drive {
+            Some(Drive::Path(_, start)) => start,
+            _ => &object.pose,
         };
         Some(SpawnData {
             id,
@@ -772,8 +753,9 @@ impl World {
             scene,
             owner: object.owner,
             authority: object.settings.authority,
-            position: object.pose.position,
-            rotation: object.pose.rotation,
+            // Where a path is now follows from where it starts.
+            position: start.position,
+            rotation: start.rotation,
             scale: object.scale,
             vars: object.vars.clone(),
         })
@@ -918,8 +900,80 @@ impl World {
         }
     }
 
+    pub(crate) fn receive_inputs(&mut self, player: PlayerId, inputs: Inputs) {
+        if let Some(object) = self.objects.get_mut(&inputs.id) {
+            if let (true, Some(Drive::Character(predicted))) =
+                (object.owner == player, &mut object.drive)
+            {
+                predicted.receive(inputs);
+            }
+        }
+    }
+
+    /// Where predicted characters were, for the players who predict them.
+    pub(crate) fn take_answers(&mut self) -> Vec<(PlayerId, Answer)> {
+        let objects = self.objects.iter_mut();
+        let answers = objects.filter_map(|(&id, object)| match &mut object.drive {
+            Some(Drive::Character(predicted)) => Some((object.owner, predicted.answer(id)?)),
+            _ => None,
+        });
+        answers.collect()
+    }
+
+    /// How many steps of each predicted character went on without its input, and ran again.
+    pub fn prediction_stats(&self) -> Vec<(ObjectId, (u64, u64))> {
+        let objects = self.objects.iter();
+        let stats = objects.filter_map(|(&id, object)| match &object.drive {
+            Some(Drive::Character(own)) => Some((id, (own.lost, own.repeated))),
+            _ => None,
+        });
+        stats.collect()
+    }
+
+    /// Lets predicted characters take the step that physics just took.
+    fn step_predicted(&mut self) {
+        let Some(map) = &mut self.map else {
+            return;
+        };
+        let now = self.tick as Tick;
+        let mut characters = Vec::new();
+        for (&id, object) in &self.objects {
+            if matches!(object.drive, Some(Drive::Character(_))) {
+                characters.push(id);
+            } else {
+                map.set_known(id, now, (object.pose.position, object.pose.rotation));
+            }
+        }
+        let mut pushes = Vec::new();
+        for id in characters {
+            let Some(object) = self.objects.get_mut(&id) else {
+                continue;
+            };
+            if let Some(Drive::Character(predicted)) = &mut object.drive {
+                let outcome = predicted.step(map, id, self.late_steps, &object.input);
+                pushes.extend(outcome.pushes);
+                let (position, rotation) = predicted.place();
+                object.pose.position = position;
+                object.pose.rotation = rotation;
+                map.set_known(id, now, (position, rotation));
+            }
+        }
+        map.forget_before(now.saturating_sub(self.late_steps + 1));
+        for push in pushes {
+            if let Some(body) = self.body(push.object) {
+                self.physics.push(body, push.velocity, push.force);
+            }
+        }
+    }
+
     /// Lets physics go on by one tick.
     pub(crate) fn step(&mut self) {
+        let next = seconds(self.tick as Tick + 1);
+        for object in self.objects.values_mut() {
+            if let Some(Drive::Path(path, start)) = &object.drive {
+                object.pose = path.place(start, &object.vars, next);
+            }
+        }
         for object in self.objects.values() {
             let Pose {
                 position, rotation, ..
@@ -950,6 +1004,7 @@ impl World {
             }
         }
         self.tick += 1;
+        self.step_predicted();
         self.events.extend(touches.into_iter().map(Event::Touched));
     }
 
@@ -971,6 +1026,21 @@ impl Object {
     /// Whether the game of a player says where it is, and not this server.
     fn is_moved_by_owner(&self) -> bool {
         self.settings.authority == Authority::Owner && self.owner != 0
+    }
+
+    /// Whether its body goes where the object is, and not the other way around.
+    fn is_follower(&self) -> bool {
+        self.is_moved_by_owner() || self.drive.is_some()
+    }
+
+    /// Tells the predicted movement where it is now.
+    ///
+    /// * `is_jump` - It is there at once, at rest.
+    fn put(&mut self, is_jump: bool) {
+        let place = (self.pose.position, self.pose.rotation);
+        if let Some(Drive::Character(predicted)) = &mut self.drive {
+            predicted.put(place, is_jump);
+        }
     }
 
     /// Puts its body where it is now, unless that follows by itself.

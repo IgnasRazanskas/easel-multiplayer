@@ -1,3 +1,4 @@
+use crate::movement::Movements;
 use crate::packages::Packages;
 use crate::scope::Scope;
 use crate::world::World;
@@ -127,6 +128,7 @@ pub struct Code {
     pub(crate) game: Make<dyn Game>,
     pub(crate) behaviours: HashMap<String, Make<dyn Behaviour>>,
     pub(crate) packages: Packages,
+    pub(crate) movements: Movements,
 }
 
 impl Code {
@@ -138,6 +140,7 @@ impl Code {
             game: Arc::new(move || Box::new(make())),
             behaviours: HashMap::new(),
             packages,
+            movements: Movements::default(),
         }
     }
 
@@ -153,6 +156,11 @@ impl Code {
 
     pub fn set_packages(&mut self, packages: Packages) {
         self.packages = packages;
+    }
+
+    /// Says how predicted objects move.
+    pub fn set_movements(&mut self, movements: Movements) {
+        self.movements = movements;
     }
 
     pub fn packages(&self) -> &Packages {

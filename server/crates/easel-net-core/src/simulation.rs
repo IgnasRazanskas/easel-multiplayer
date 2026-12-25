@@ -1,8 +1,10 @@
 use crate::code::{Behaviour, Code, Component, Game, System};
 use crate::config::Config;
+use crate::files::Files;
 use crate::physics::{Touch, STEP};
 use crate::scope::Scope;
 use crate::world::{Audience, Event, World};
+use easel_net::packet::{Answer, Inputs};
 use easel_net::{
     ClientMessage, ObjectId, PlayerId, PlayerInfo, Result, RpcTarget, ServerMessage, Transform,
     Value,
@@ -37,6 +39,23 @@ pub struct Simulation {
 
 impl Simulation {
     pub fn new(config: &Config, code: &Code) -> Result<Self> {
+        Self::start(config, code, Files::new(config))
+    }
+
+    /// Only has these files, and does not read any itself.
+    pub fn with_files(
+        config: &Config,
+        code: &Code,
+        files: impl IntoIterator<Item = (String, Vec<u8>)>,
+    ) -> Result<Self> {
+        let mut given = Files::given();
+        for (path, bytes) in files {
+            given.add(&path, bytes);
+        }
+        Self::start(config, code, given)
+    }
+
+    fn start(config: &Config, code: &Code, files: Files) -> Result<Self> {
         let packages = code.packages.iter().map(|package| {
             let (package, systems) = package.start();
             Running { package, systems }
@@ -47,7 +66,7 @@ impl Simulation {
             packages: packages.collect(),
             components: BTreeMap::new(),
             behaviours: BTreeMap::new(),
-            world: World::new(config, code.packages.types())?,
+            world: World::new(config, files, code.packages.types(), code.movements.clone())?,
         };
         simulation.with_systems(None, |system, world| system.start(world));
         simulation.game.start(&mut simulation.world);
@@ -142,6 +161,11 @@ impl Simulation {
         self.world.receive_transforms(player, transforms);
     }
 
+    /// What the game of a player says that they held down, for a predicted character.
+    pub fn receive_inputs(&mut self, player: PlayerId, inputs: Inputs) {
+        self.world.receive_inputs(player, inputs);
+    }
+
     fn call(&mut self, from: PlayerId, id: ObjectId, name: String, args: Value, to: RpcTarget) {
         let audience = match to {
             RpcTarget::Server => {
@@ -179,6 +203,11 @@ impl Simulation {
     /// Where objects are now, if games do not know that yet, each with the player who said so, or 0.
     pub fn take_transforms(&mut self) -> Vec<(PlayerId, Transform)> {
         self.world.take_transforms()
+    }
+
+    /// Where predicted characters were, for the players who predict them.
+    pub fn take_answers(&mut self) -> Vec<(PlayerId, Answer)> {
+        self.world.take_answers()
     }
 
     /// Whose connection has to end, and why.

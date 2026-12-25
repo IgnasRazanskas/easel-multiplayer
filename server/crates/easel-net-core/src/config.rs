@@ -22,6 +22,9 @@ pub struct Config {
     pub max_players: usize,
     /// How often games hear what changed, in times per second.
     pub send_rate: u32,
+    /// Seconds that what a player of a predicted character does can be late and still count. More help
+    /// players with bad connections, and let others see them corrected further back.
+    pub late_inputs: f32,
 }
 
 impl Default for Config {
@@ -34,6 +37,7 @@ impl Default for Config {
             listen: "0.0.0.0:7777".to_string(),
             max_players: 16,
             send_rate: 20,
+            late_inputs: 0.3,
         }
     }
 }

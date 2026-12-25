@@ -35,6 +35,7 @@ mod map;
 mod mesh;
 pub mod movement;
 mod packages;
+mod predicted;
 mod physics;
 mod scene;
 mod scope;

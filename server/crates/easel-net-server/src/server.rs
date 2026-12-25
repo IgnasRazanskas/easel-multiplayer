@@ -1,4 +1,4 @@
-use easel_net::packet::{channel_of, decode, encode, encode_quick, encode_transforms};
+use easel_net::packet::{channel_of, decode, encode, encode_answer, encode_quick, encode_transforms};
 use easel_net::{
     ClientMessage, Error, Packet, PeerId, PlayerId, PlayerInfo, ServerEvent, ServerMessage,
     ServerTransport, Transform, Value, PROTOCOL_VERSION,
@@ -96,6 +96,12 @@ impl Server {
             self.simulation.send_vars();
             self.flush();
             self.send_transforms();
+            // After them, because a game repeats its steps among the things where they are now.
+            for (player, answer) in self.simulation.take_answers() {
+                if let Some(&link) = self.links.get(&player) {
+                    self.send(link, &encode_answer(&answer));
+                }
+            }
         } else {
             self.flush();
         }
@@ -154,6 +160,9 @@ impl Server {
             (Ok(Packet::Message(message)), _) => message,
             (Ok(Packet::Transforms { transforms, .. }), Some(player)) => {
                 return self.simulation.receive_transforms(player, &transforms);
+            }
+            (Ok(Packet::Inputs(inputs)), Some(player)) => {
+                return self.simulation.receive_inputs(player, inputs);
             }
             _ => return,
         };
