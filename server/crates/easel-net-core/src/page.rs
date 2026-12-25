@@ -40,6 +40,7 @@ impl Page {
         let missing = self.loader.missing();
         if missing.is_empty() {
             self.map = Some(map?);
+            self.predictors.clear();
         }
         Ok(missing)
     }

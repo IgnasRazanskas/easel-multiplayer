@@ -49,6 +49,8 @@ enum Request {
     Stop {
         id: ObjectId,
     },
+    /// Which code and scene these are, as a server says it of a predicted character.
+    Code,
 }
 
 fn with<T>(action: impl FnOnce(&mut State) -> T) -> T {
@@ -98,6 +100,7 @@ impl State {
                 page.stop(id);
                 Value::Null
             }
+            Request::Code => json!({ "code": page.code() }),
         })
     }
 }

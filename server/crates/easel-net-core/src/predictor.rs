@@ -77,7 +77,7 @@ impl Predictor {
         Self {
             id,
             movement,
-            tick: tick + EARLY.0 as Tick + 1,
+            tick: if is_alone { tick } else { tick + EARLY.0 as Tick + 1 },
             stand: Stand {
                 position: place.0,
                 rotation: place.1,
