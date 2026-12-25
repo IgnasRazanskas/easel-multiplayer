@@ -29,6 +29,71 @@ const same = (a, b) => a === b || JSON.stringify(a) === JSON.stringify(b);
 /** Whether a position, rotation or scale differs enough to send it. */
 const differs = (a, b) => a.some((value, i) => Math.abs(value - b[i]) > 0.0001);
 
+/** The names of packages, which go in front of those of their variables and calls. */
+const PACKAGE_NAME = /^[a-z][a-z0-9_-]*$/;
+
+/**
+ * The calls of one package about no object, from `app.network.scope('inventory')`. The call `add` is
+ * `inventory/add` for everyone else, so packages and the game can use the same names.
+ */
+export class NetworkScope {
+  /** @param target What has the calls: the network, or one object. */
+  constructor(network, target, name) {
+    if (!PACKAGE_NAME.test(name)) throw new Error(`"${name}" is not the name of a package.`);
+    this.network = network;
+    this.target = target;
+    this.package = name;
+  }
+
+  /** Whether the server of this game has code of the package. False while offline. */
+  get hasServerCode() {
+    return this.network.serverPackages.includes(this.package);
+  }
+
+  call(name, args, to) {
+    return this.target.call(`${this.package}/${name}`, args, to);
+  }
+
+  on(event, listener, scope) {
+    return this.target.on(this.eventOf(event), listener, scope);
+  }
+
+  once(event, listener, scope) {
+    return this.target.once(this.eventOf(event), listener, scope);
+  }
+
+  off(event, listener, scope) {
+    this.target.off(this.eventOf(event), listener, scope);
+    return this;
+  }
+
+  /** `rpc:add` and `var:items` are about names of the package, and all others are the same for all. */
+  eventOf(event) {
+    return event.replace(/^(rpc|var):/, `$1:${this.package}/`);
+  }
+}
+
+/** The calls and variables of one package on an object, from `entity.network.scope('inventory')`. */
+export class NetworkObjectScope extends NetworkScope {
+  /** A variable of the package. Undefined if nothing has set it. */
+  get(name) {
+    return this.target.vars[`${this.package}/${name}`];
+  }
+
+  /** Sets one, or several with an object. If the server has code of the package, only that can. */
+  set(name, value) {
+    const vars = typeof name === 'string' ? { [name]: value } : name;
+    const full = Object.entries(vars).map(([key, value]) => [`${this.package}/${key}`, value]);
+    return this.target.set(Object.fromEntries(full));
+  }
+}
+
+/** Kept, so that scripts can ask for one in every frame. */
+function scopeOf(target, name, make) {
+  if (!target.scopes.has(name)) target.scopes.set(name, make());
+  return target.scopes.get(name);
+}
+
 /**
  * The network side of an entity with a Network Object component, at `entity.network`.
  *
@@ -59,6 +124,12 @@ export class NetworkObject extends EventHandler {
     this.sent = null;
     this.jumped = false;
     this.wasHidden = false;
+    this.scopes = new Map();
+  }
+
+  /** The variables and calls of a package on this object. */
+  scope(name) {
+    return scopeOf(this, name, () => new NetworkObjectScope(this.network, this, name));
   }
 
   /** Whether it belongs to this player. Also true offline, so the same scripts work there. */
@@ -79,6 +150,11 @@ export class NetworkObject extends EventHandler {
   /** Sets one variable, or several with an object. Only with authority. */
   set(name, value) {
     const vars = typeof name === 'string' ? { [name]: value } : name;
+    const owner = this.network.packageOf(...Object.keys(vars));
+    if (owner !== undefined) {
+      console.warn(`Only the code of "${owner}" on the server can set its variables.`);
+      return false;
+    }
     if (!this.hasAuthority) {
       console.warn(
         `Only ${this.authority === 'owner' ? 'its owner' : 'the server'} can set variables of "${this.entity.name}".`,
@@ -95,6 +171,11 @@ export class NetworkObject extends EventHandler {
    * @returns {boolean} False if nobody can get it.
    */
   call(name, args = null, to = 'server') {
+    const owner = to === 'server' ? undefined : this.network.packageOf(name);
+    if (owner !== undefined) {
+      console.warn(`Only the code of "${owner}" on the server can make its calls to games.`);
+      return false;
+    }
     if (this.isSpawned) {
       this.flushVars(); // so what was set before arrives before
       return this.network.send({ t: 'rpc', id: this.id, name, args, to });
@@ -317,6 +398,8 @@ export class Network extends EventHandler {
   players = new Map();
   /** The scene that the server runs, a path below `public/`. */
   scene = null;
+  /** The names of the packages that have code on the server. Empty while offline. */
+  serverPackages = [];
   /** Seconds that a message to the server and its answer take. */
   latency = 0;
   /** Seconds that other objects are shown late, to move smoothly. Null: twice the send interval. */
@@ -340,6 +423,7 @@ export class Network extends EventHandler {
     this.hosting = null;
     this.offset = 0;
     this.nextSend = this.nextInput = this.nextPing = 0;
+    this.scopes = new Map();
     app.on('update', this.update, this);
     app.once('destroy', () => {
       app.off('update', this.update, this);
@@ -425,6 +509,18 @@ export class Network extends EventHandler {
     return this.send({ t: 'rpc', id: 0, name, args, to: 'server' });
   }
 
+  /** The calls of a package that are not about one object. */
+  scope(name) {
+    return scopeOf(this, name, () => new NetworkScope(this, this, name));
+  }
+
+  /** The package with code on the server that one of these names belongs to. */
+  packageOf(...names) {
+    const { serverPackages } = this;
+    if (serverPackages.length === 0) return undefined;
+    return serverPackages.find((owner) => names.some((name) => name.startsWith(`${owner}/`)));
+  }
+
   /** The entity that the server gave a number. */
   find(id) {
     return this.records.get(id)?.object?.entity ?? null;
@@ -481,6 +577,7 @@ export class Network extends EventHandler {
     this.playerId = 0;
     this.latency = 0;
     this.scene = null;
+    this.serverPackages = [];
     connection?.reject(new Error(reason));
     if (state === 'online') this.fire('disconnected', reason);
   }
@@ -671,9 +768,10 @@ class SpawnRecord {
 
 /** What to do with each message of the server. Newer servers can send others, which are ignored. */
 const HANDLERS = {
-  welcome(network, { player, sendRate, scene, time, players }) {
+  welcome(network, { player, sendRate, scene, time, players, packages = [] }) {
     network.playerId = player;
     network.scene = scene;
+    network.serverPackages = packages;
     network.sendInterval = 1 / sendRate;
     network.offset = time - network.now();
     network.players = new Map(players.map((other) => [other.id, other]));

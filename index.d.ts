@@ -1,4 +1,4 @@
-import type { AppBase, Entity, EventHandler, Vec3 } from 'playcanvas';
+import type { AppBase, Entity, EventHandle, EventHandler, Vec3 } from 'playcanvas';
 import type { NetworkSettings } from './network-settings.js';
 
 export interface NetworkPlayer {
@@ -32,7 +32,39 @@ export interface HostedGame {
   invites: string[];
 }
 
+type Listener = Parameters<EventHandler['on']>[1];
+
 export type RpcTarget = 'server' | 'all' | 'others' | 'owner';
+
+/**
+ * The calls of one package, from `app.network.scope('inventory')`. Its names have the package in front for
+ * everyone else, `inventory/add`, so packages and the game can use the same ones.
+ */
+export class NetworkScope {
+  /** The name of the package. */
+  readonly package: string;
+  /** Whether the server of this game has code of the package. False while offline. */
+  readonly hasServerCode: boolean;
+  /** Calls the code of the package on the server. */
+  call(name: string, args?: unknown): boolean;
+  /**
+   * Listens to calls with `rpc:<name>` and to variables with `var:<name>`, both without the package in
+   * front. All other events, such as `spawn`, are those of the network or object.
+   */
+  on(event: string, listener: Listener, scope?: unknown): EventHandle;
+  once(event: string, listener: Listener, scope?: unknown): EventHandle;
+  off(event: string, listener?: Listener, scope?: unknown): this;
+}
+
+/** The calls and variables of one package on an object, from `entity.network.scope('inventory')`. */
+export class NetworkObjectScope extends NetworkScope {
+  /** A variable of the package. Undefined if nothing has set it. */
+  get(name: string): unknown;
+  /** Sets variables of the package. If the server has code of the package, only that can. */
+  set(name: string, value: unknown): boolean;
+  set(vars: Record<string, unknown>): boolean;
+  override call(name: string, args?: unknown, to?: RpcTarget): boolean;
+}
 
 /** The network side of an entity, at `entity.network`. */
 export class NetworkObject extends EventHandler {
@@ -51,6 +83,8 @@ export class NetworkObject extends EventHandler {
   set(name: string, value: unknown): boolean;
   set(vars: Record<string, unknown>): boolean;
   call(name: string, args?: unknown, to?: RpcTarget): boolean;
+  /** The variables and calls of a package on this object. */
+  scope(name: string): NetworkObjectScope;
   sendInput(data: unknown): void;
   teleport(): void;
 }
@@ -74,6 +108,8 @@ export class Network extends EventHandler {
   readonly playerId: number;
   readonly players: ReadonlyMap<number, NetworkPlayer>;
   readonly scene: string | null;
+  /** The names of the packages that have code on the server. Empty while offline. */
+  readonly serverPackages: readonly string[];
   /** The time of the server, in seconds. */
   readonly time: number;
   /** Seconds that a message to the server and its answer take. */
@@ -86,6 +122,8 @@ export class Network extends EventHandler {
   host(options?: HostOptions): Promise<HostedGame>;
   disconnect(): void;
   call(name: string, args?: unknown): boolean;
+  /** The calls of a package that are not about one object. */
+  scope(name: string): NetworkScope;
   find(id: number): Entity | null;
   /** Tests replace this. */
   openSocket(url: string): WebSocket;

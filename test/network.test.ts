@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { Application, NullGraphicsDevice, Quat, Script, type Entity } from 'playcanvas';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import type { Network, NetworkObject } from '../index.js';
+import type { Network, NetworkObject, NetworkObjectScope } from '../index.js';
 import {
   decodePacket,
   encodeMessage,
@@ -400,4 +400,63 @@ it('hosts through the companion, which it keeps until it leaves', async () => {
 it('joins over a relay without other code, through the companion', () => {
   network.connect('steam://76561197960287930').catch(() => undefined);
   expect(sockets[0]!.url).toBe('ws://127.0.0.1:7770/join?address=steam%3A%2F%2F76561197960287930');
+});
+
+it('keeps the calls and variables of packages apart from others', async () => {
+  const bag = (): NetworkObjectScope => networkOf('Player').scope('inventory');
+  const heard: unknown[] = [];
+  // Offline and with a server that does not know the package, it works like those of the game.
+  await join(playerOf(7, 1));
+  expect(bag().hasServerCode).toBe(false);
+  networkOf('Player').on('var:items', (value) => heard.push(['game', value]));
+  bag().on('var:items', (value) => heard.push(['inventory', value]));
+  bag().on('despawn', () => heard.push('despawn'));
+  bag().set('items', ['apple']);
+  networkOf('Player').set('items', 3);
+  expect(heard.splice(0)).toEqual([
+    ['inventory', ['apple']],
+    ['game', 3],
+  ]);
+  expect(networkOf('Player').vars).toEqual({ 'inventory/items': ['apple'], items: 3 });
+  expect(bag().get('items')).toEqual(['apple']);
+  expect(bag()).toBe(bag());
+  expect(bag().call('wave', 1, 'all')).toBe(true);
+  expect(sockets.at(-1)!.last('rpc')).toMatchObject({ name: 'inventory/wave', to: 'all' });
+  network.disconnect();
+  expect(heard.splice(0)).toEqual(['despawn']);
+
+  // Nobody but the server decides what its code looks after.
+  const connected = network.connect('ws://server');
+  sockets.at(-1)!.open();
+  const { object } = playerOf(7, 1) as { object: Message };
+  const vars = { 'inventory/items': ['pear'] };
+  const packages = ['inventory'];
+  sockets.at(-1)!.say({ ...welcome, packages }, { t: 'spawn', object: { ...object, vars } });
+  sockets.at(-1)!.say({ t: 'ready' });
+  await connected;
+  expect(network.serverPackages).toEqual(packages);
+  expect(network.scope('inventory').hasServerCode).toBe(true);
+  expect(network.scope('doors').hasServerCode).toBe(false);
+  const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+  expect(bag().set('items', [])).toBe(false);
+  expect(networkOf('Player').set({ ok: 1, 'inventory/items': [] })).toBe(false);
+  expect(bag().call('wave', 1, 'all')).toBe(false);
+  expect(warn).toHaveBeenCalledTimes(3);
+  warn.mockRestore();
+  expect(networkOf('Player').vars).toEqual(vars);
+  expect(bag().call('drop', 0)).toBe(true);
+  expect(sockets.at(-1)!.last('rpc')).toMatchObject({
+    id: 7,
+    name: 'inventory/drop',
+    to: 'server',
+  });
+  network.scope('inventory').once('rpc:refused', (why) => heard.push(why));
+  expect(network.scope('inventory').call('hello')).toBe(true);
+  expect(sockets.at(-1)!.last('rpc')).toMatchObject({ id: 0, name: 'inventory/hello', args: null });
+  const refused = { t: 'rpc', id: 0, name: 'inventory/refused', args: 'full', from: 0 };
+  sockets.at(-1)!.say(refused, refused);
+  expect(heard).toEqual(['full']);
+  network.disconnect();
+  expect(network.scope('inventory').hasServerCode).toBe(false);
+  expect(() => network.scope('a/b')).toThrow('is not the name of a package');
 });
