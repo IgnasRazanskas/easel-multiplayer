@@ -37,6 +37,12 @@ The server needs [Rust](https://rustup.rs), and on Windows also **Desktop develo
 [The guide](docs/multiplayer.md) has everything: the component, scripts, the settings and the code of the
 server, finished servers, hosting and Steam. The AI in Easel reads it too.
 
+## Packages that build on it
+
+Another package can bring code for the server, and variables and calls that never clash with those of the game or of other packages.
+[Server code in a package](docs/server-code.md) says how to write one, and
+[Inventory](https://github.com/IgnasRazanskas/easel-inventory) is an example.
+
 ## Projects from before this package
 
 Multiplayer was a part of Easel at first. Such projects keep their scenes, scripts and server, and
@@ -45,15 +51,16 @@ Easel offers to add this package when it opens them. See
 
 ## Changing it
 
-| Folder or file        | What is in it                                                        |
-| --------------------- | -------------------------------------------------------------------- |
-| `index.js`            | The connection of a game, and what games import from `easel-net`     |
-| `network-protocol.js` | The messages, as in `server/crates/easel-net/src/message.rs`         |
-| `game/`               | Gives games `app.network` and the component                          |
-| `components/`         | The fields of the component in the Inspector                         |
-| `editor/`             | The buttons, the console, the step of Build Game and the menu item   |
-| `server/`             | The server that projects get. `gitignore` becomes `.gitignore` there |
-| `ai/`, `docs/`        | What the AI in Easel knows about it                                  |
+| Folder or file                  | What is in it                                                                   |
+| ------------------------------- | ------------------------------------------------------------------------------- |
+| `index.js`                      | The connection of a game, and what games import from `easel-net`                |
+| `network-protocol.js`           | The messages, as in `server/crates/easel-net/src/message.rs`                    |
+| `game/`                         | Gives games `app.network` and the component                                     |
+| `components/`                   | The fields of the component in the Inspector                                    |
+| `editor/`                       | The buttons, the console, the step of Build Game and the menu item              |
+| `server/`                       | The server that projects get. `gitignore` becomes `.gitignore` there            |
+| `server/crates/easel-net-core/` | The world of a game and the code in it. Server code of packages uses this crate |
+| `ai/`, `docs/`                  | What the AI in Easel knows about it                                             |
 
 ```sh
 npm install

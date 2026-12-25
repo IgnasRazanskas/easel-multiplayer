@@ -16,4 +16,5 @@ With `--features steam` after `run` or `build`, players can also join over Steam
 
 - `server.json` says which scene runs, what players get, and on which port.
 - `src/main.rs` has the code of this game. Add a behaviour for each kind of object there.
-- `crates/` belongs to the package Multiplayer of Easel. **File ▸ Add Multiplayer Server…** replaces its files by newer ones.
+- `crates/` belongs to packages of Easel. Those that start with `easel-` are from Multiplayer: **File ▸ Add Multiplayer Server…** replaces
+  their files by newer ones. The others are the server code of other packages, which Easel copies there. Commit them all, and change none.

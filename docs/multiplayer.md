@@ -16,6 +16,8 @@ Four things make a game multiplayer:
 3. Scripts use [`entity.network`](#in-scripts) for who owns an object, its variables and calls.
 4. A menu or script calls [`app.network.connect()`](#connecting) or [`host()`](#hosting-in-the-game).
 
+Other packages can build on this one and bring [code for the server](server-code.md) with them, such as an inventory.
+
 A game that is not connected runs as if there was no network, and simulates everything itself. The
 same scenes, scripts and server code work in all ways to play together:
 
@@ -117,6 +119,7 @@ export class Player extends Script {
 | `vars`                 | Its variables, by name. Only read them                                                            |
 | `set(name, value)`     | Sets a variable, or several with `set({ health: 90, armor: 5 })`. Needs `hasAuthority`            |
 | `call(name, args, to)` | Calls code elsewhere ([Calls](#calls))                                                            |
+| `scope(name)`          | The variables and calls of a package ([Names of packages](#names-of-packages))                    |
 | `sendInput(data)`      | Tells the server what the owner holds down ([Input](#input-for-the-server))                       |
 | `teleport()`           | After putting the entity somewhere else at once, so that others do not see it slide there         |
 
@@ -156,6 +159,16 @@ what is not about one object, such as a chat message.
 
 Offline, `'all'` and `'owner'` call the scripts of this game, and `call` returns `false` for the rest.
 
+### Names of packages
+
+The variables and calls of a package have its name in front: `inventory/slots`. So start none of your own with the name of a
+package and a `/`. If the server has code of that package, only that code can set such variables and call games with such names,
+whoever owns the object, and calls to the server only go there.
+
+`entity.network.scope('inventory')` leaves the name out: `get('slots')`, `on('var:slots', …)`, `call('drop', args)`. The same is there
+for the whole game with `app.network.scope('inventory')`. Packages do that in their own code, and the docs of the package say what
+scripts use instead. See [Server code in a package](server-code.md#in-scripts).
+
 ### Input for the server
 
 For a character with authority **Server**, the owner sends what it holds down, and the behaviour on
@@ -191,6 +204,8 @@ try {
 | `state`                     | `'offline'`, `'connecting'` or `'online'`. `isOnline` is true for the last                                                                    |
 | `playerId`, `players`       | This player's id, and a `Map` of all players by id: `{ id, name, data }`                                                                      |
 | `call(name, args)`          | Calls the game on the server                                                                                                                  |
+| `scope(name)`               | The calls of a package that are not about one object ([Names of packages](#names-of-packages))                                                |
+| `serverPackages`            | The names of the packages that have code on this server. Empty offline                                                                        |
 | `find(id)`                  | The entity of a network id, or null                                                                                                           |
 | `time`, `latency`           | The clock of the server in seconds, and the seconds that a message there and back takes                                                       |
 | `interpolation`             | Seconds that objects of others are shown late. `null`, the default, is twice the send interval of the server                                  |
@@ -218,12 +233,16 @@ server/
   server.json           Settings
   src/main.rs           The code of this game
   crates/easel-net/     Packets, and how they travel
-  crates/easel-net-server/   The server: scenes, physics, players
+  crates/easel-net-server/   The program: players and their connections
+  crates/easel-net-core/     The world: scenes, physics, objects, and the code that changes them
   crates/easel-net-client/   Joins a server from Rust, for bots and tests
   crates/easel-net-steam/    Lets players join over Steam
+  crates/easel-packages/     Which other packages have code in the server
+  crates/<package>-server/   The code of such a package
 ```
 
-`src/`, `server.json` and `Cargo.toml` are yours. `crates/` belongs to the package: choosing the menu item
+`src/`, `server.json` and `Cargo.toml` are yours. `crates/` belongs to this package and others. Those of others come and go with the
+packages of the project, see [In a game](server-code.md#in-a-game). For its own, choosing the menu item
 again, for example after an update of the package, replaces the files there by those of its version,
 after asking, and leaves the rest alone. It fails if `server/` has files that are something else.
 
@@ -300,7 +319,11 @@ In `server/`:
 | `cargo run -- --help`    | Shows all options                                        |
 | `cargo build --release`  | Makes the finished program, `target/release/game-server` |
 
-Options are `--config <file>`, `--public <folder>`, `--scene <path>`, `--max-players <count>`,
+**Start Server** also gives `--package <name>=<folder>` for each package that the project links and that is on this computer, so that the
+server finds the prefabs and meshes in its `assets/`, such as `__packages/inventory/assets/Item.prefab.json`. Do that too if you start the server
+yourself and the scene uses such files. A finished build has them itself.
+
+Other options are `--config <file>`, `--public <folder>`, `--scene <path>`, `--max-players <count>`,
 `--listen <address>` and `--relay <name>` ([Steam](#steam)). They come before what `server.json` says:
 
 ```json
@@ -314,14 +337,15 @@ Options are `--config <file>`, `--public <folder>`, `--scene <path>`, `--max-pla
 }
 ```
 
-| Field          | Default                    | Meaning                                                                               |
-| -------------- | -------------------------- | ------------------------------------------------------------------------------------- |
-| `public`       | `"../public"`              | Folder with scenes and prefabs, relative to `server.json`. A finished build works too |
-| `scene`        | `"scenes/Main.scene.json"` | The scene to run, below that folder                                                   |
-| `playerPrefab` | `null`                     | What every player gets when they join, below that folder. `null` for nothing          |
-| `listen`       | `"0.0.0.0:7777"`           | Address and port. `127.0.0.1:7777` only lets this computer in                         |
-| `maxPlayers`   | `16`                       | Further players are told "The game is full."                                          |
-| `sendRate`     | `20`                       | How often changes are sent, in times per second, up to 60                             |
+| Field          | Default                    | Meaning                                                                                                               |
+| -------------- | -------------------------- | --------------------------------------------------------------------------------------------------------------------- |
+| `public`       | `"../public"`              | Folder with scenes and prefabs, relative to `server.json`. A finished build works too                                 |
+| `scene`        | `"scenes/Main.scene.json"` | The scene to run, below that folder                                                                                   |
+| `playerPrefab` | `null`                     | What every player gets when they join, below that folder. `null` for nothing                                          |
+| `listen`       | `"0.0.0.0:7777"`           | Address and port. `127.0.0.1:7777` only lets this computer in                                                         |
+| `maxPlayers`   | `16`                       | Further players are told "The game is full."                                                                          |
+| `packages`     | `{}`                       | Folders of packages by their names, relative to `server.json`, like `--package`: `{ "inventory": "../../inventory" }` |
+| `sendRate`     | `20`                       | How often changes are sent, in times per second, up to 60                                                             |
 
 Other fields are an error. `server.json` is looked for in the current folder, then next to the program.
 
@@ -428,6 +452,8 @@ what arrives. The same is true for `rpc` of the game.
 | `spawn_player(player)`, `next_spawn_point()`                                                | Creates the `playerPrefab`; the next object with the tag `spawn-point`                     |
 | `despawn(id)`, `exists(id)`                                                                 | Removes an object; whether it is there                                                     |
 | `objects()`, `objects_of(player)`, `find(name)`, `name(id)`, `prefab(id)`, `behaviour(id)`  | Finds objects, and says what they are                                                      |
+| `scene_object(scene_id)`                                                                    | The object with this `id` in the scene file, or none if it is gone or not networked        |
+| `component(id, "inventory:container")`                                                      | The fields of a component that a package adds, as they were saved, or none                 |
 | `owner(id)`, `set_owner(id, player)`                                                        | Who it belongs to. 0 is nobody                                                             |
 | `var(id, name)`, `set_var(id, name, value)`                                                 | [Variables](#variables). The server can set them whatever the authority is                 |
 | `call(id, name, args)`, `call_owner(…)`                                                     | Calls the scripts of an object in all games, or in that of its owner                       |
@@ -584,13 +610,14 @@ a game that already runs.
 ### Extending it
 
 - **A new kind of object** is a new `Behaviour`, added with `.behaviour("name", …)`.
+- **Something for many games** is a package of its own, which [brings its server code](server-code.md) into each game.
 - **A new action** needs no new message: use calls and variables.
 - **Another way to connect** implements `ServerTransport` and `ClientTransport` of
   `easel_net::transport`: a few functions that send and receive bytes. A `Relay` makes them. Add it
   with `.relay("epic", || …)`, and `host({ relay: 'epic' })` and `connect('epic://…')` work.
   `crates/easel-net-steam` is an example.
-- **A new message** is a variant in `crates/easel-net/src/message.rs`, handled in `server.rs` and in
-  `index.js` of the package. Updates replace these files, so rather avoid it.
+- **A new message** is a variant in `crates/easel-net/src/message.rs`, handled in `simulation.rs` of `easel-net-core`
+  and in `index.js` of the package. Updates replace these files, so rather avoid it.
 - **Bots and tests** use `easel_net_client::Client`. `crates/easel-net-server/tests/server.rs` runs
   whole games with `easel_net::memory`, without a network.
 
@@ -605,7 +632,7 @@ a game that already runs.
   object in a scene does not move it.
 - Colliders that take the shape of a Torus mesh, and children turned inside of unevenly scaled
   parents, differ from those in the game.
-- Assets of linked packages are only found in a finished build: set `public` to it.
+- Variables that only one player gets. Packages and the game cannot hide anything from the others.
 - The server uses the `rapier3d` crate 0.30, and games a newer release of the same engine for
   JavaScript. Both obey the same settings, but do not simulate bit by bit alike, which does not matter
   as only one of them simulates each object.
