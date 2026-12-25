@@ -98,6 +98,14 @@ fn take(game: &mut Simulation, chair: ObjectId, seen: &mut usize) -> Vec<Value> 
 }
 
 #[test]
+fn says_what_only_games_have_before_anything_runs() {
+    let error = GameScripts::new("const title = document.title;", None);
+    let error = error.err().unwrap().to_string();
+    let wanted = "ReferenceError: document is not defined. Only games have “document”";
+    assert!(error.contains(wanted), "{error}");
+}
+
+#[test]
 fn gives_scripts_the_world() {
     let mut game = game();
     let (chair, mut seen) = (game.world().scene_object("chair").unwrap(), 0);

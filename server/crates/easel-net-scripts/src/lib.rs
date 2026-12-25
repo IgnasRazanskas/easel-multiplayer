@@ -32,6 +32,17 @@ const MEMORY: usize = 256 * 1024 * 1024;
 /// The name of the file in stacks, whatever it really has.
 const FILE: &str = "scripts.js";
 
+const OF_BROWSERS: [&str; 8] = [
+    "window",
+    "document",
+    "localStorage",
+    "sessionStorage",
+    "navigator",
+    "location",
+    "Image",
+    "Audio",
+];
+
 /// The scripts of one running game.
 pub struct GameScripts {
     /// Movements use it too, while the world takes a step. Both never happen at once.
@@ -80,7 +91,7 @@ impl GameScripts {
             Ok(names) => scripts.names = serde_json::from_str(&names.unwrap_or_default())?,
             Err(failure) => {
                 let (why, stack) = explain(&failure);
-                let stack = located(&scripts.map, stack);
+                let stack = with_hint(&located(&scripts.map, stack));
                 return Err(
                     format!("The rules of the game cannot start. A script {why}: {stack}").into(),
                 );
@@ -119,6 +130,21 @@ fn located(map: &Option<SourceMap>, stack: &str) -> String {
     match map {
         Some(map) => map.locate(stack, FILE),
         None => stack.to_string(),
+    }
+}
+
+/// Says more about names that only browsers have, for scripts that use one before they start. The runtime does
+/// that for errors in rules, see `rules/errors.js`.
+fn with_hint(stack: &str) -> String {
+    let (error, places) = stack.split_once('\n').unwrap_or((stack, ""));
+    let missing = error
+        .strip_prefix("ReferenceError: ")
+        .and_then(|rest| rest.strip_suffix(" is not defined"));
+    match missing {
+        Some(name) if OF_BROWSERS.contains(&name) => format!(
+            "{error}. Only games have “{name}”, so use it in a function that runs there, such as initialize.\n{places}"
+        ),
+        _ => stack.to_string(),
     }
 }
 
