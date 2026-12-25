@@ -1,0 +1,10 @@
+# Written by the package Multiplayer of Easel. Changes are lost.
+[package]
+name = "easel-movements"
+description = "The predicted movement of this game and its packages."
+version = "1.0.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+easel-net-core = { path = "../easel-net-core", version = "1.0" }

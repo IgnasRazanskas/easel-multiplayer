@@ -1,0 +1,297 @@
+//! Predicted movement for the page of a game, which `prediction.js` calls. Only plain numbers and memory go
+//! in and out, so nothing else is needed to build it than Cargo:
+//! `cargo build --release -p easel-net-page --target wasm32-unknown-unknown`.
+//!
+//! The page asks for memory with [`take`], writes a text or bytes there, and gives it away with the call.
+//! What does not fit into the result of a call is then at [`answer`].
+
+use easel_net_core::page::Page;
+use easel_net_core::{json, ObjectId, Packages, SpawnData, Value, Vars};
+use serde::Deserialize;
+use std::cell::RefCell;
+
+/// The components of packages, with the defaults of their fields.
+const PACKAGES: &str = include_str!("../../easel-packages/packages.json");
+
+struct State {
+    page: Page,
+    answer: Vec<u8>,
+}
+
+thread_local! {
+    static STATE: RefCell<Option<State>> = const { RefCell::new(None) };
+    static PROBLEM: RefCell<String> = const { RefCell::new(String::new()) };
+}
+
+/// What is asked rarely, as JSON.
+#[derive(Deserialize)]
+#[serde(tag = "t", rename_all = "kebab-case")]
+enum Request {
+    /// Reads a scene, and forgets everything before it.
+    Start {
+        scene: String,
+    },
+    Spawn {
+        object: SpawnData,
+    },
+    Despawn {
+        id: ObjectId,
+    },
+    Vars {
+        id: ObjectId,
+        vars: Vars,
+    },
+    /// * `time` - Of the server when something that is sent now arrives.
+    Predict {
+        object: SpawnData,
+        time: f64,
+    },
+    Stop {
+        id: ObjectId,
+    },
+}
+
+fn with<T>(action: impl FnOnce(&mut State) -> T) -> T {
+    STATE.with_borrow_mut(|state| {
+        action(state.get_or_insert_with(|| {
+            std::panic::set_hook(Box::new(|info| PROBLEM.set(info.to_string())));
+            State {
+                page: Page::new(easel_movements::movements(), &Packages::new(PACKAGES)),
+                answer: Vec::new(),
+            }
+        }))
+    })
+}
+
+impl State {
+    fn give(&mut self, bytes: Vec<u8>) -> usize {
+        self.answer = bytes;
+        self.answer.len()
+    }
+
+    fn give_numbers(&mut self, numbers: impl IntoIterator<Item = f32>) {
+        let bytes = numbers.into_iter().flat_map(f32::to_le_bytes);
+        self.answer = bytes.collect();
+    }
+
+    fn ask(&mut self, request: Request) -> easel_net_core::Result<Value> {
+        let page = &mut self.page;
+        Ok(match request {
+            Request::Start { scene } => json!({ "missing": page.start(&scene)? }),
+            Request::Spawn { object } => json!({ "missing": page.spawn(&object)? }),
+            Request::Despawn { id } => {
+                page.despawn(id);
+                Value::Null
+            }
+            Request::Vars { id, vars } => {
+                page.set_vars(id, vars);
+                Value::Null
+            }
+            Request::Predict { object, time } => {
+                // Without a server, nobody says anything else.
+                let own = object.predicted.as_ref().map(|_| page.code());
+                let differs = own != object.predicted;
+                let is_done = !differs && page.predict(&object, time)?;
+                json!({ "differs": differs, "predicts": is_done })
+            }
+            Request::Stop { id } => {
+                page.stop(id);
+                Value::Null
+            }
+        })
+    }
+}
+
+/// Memory for a text or bytes.
+#[no_mangle]
+pub extern "C" fn take(size: usize) -> *mut u8 {
+    Box::leak(vec![0; size].into_boxed_slice()).as_mut_ptr()
+}
+
+/// # Safety
+/// It has to be memory of [`take`], with the same size, that was not given back yet.
+unsafe fn given(at: *mut u8, size: usize) -> Vec<u8> {
+    Vec::from_raw_parts(at, size, size)
+}
+
+/// Where the answer of the last call is.
+#[no_mangle]
+pub extern "C" fn answer() -> *const u8 {
+    with(|state| state.answer.as_ptr())
+}
+
+/// After a call that did not come back: what went wrong, as a text. Gives its size, and [`problem_at`]
+/// where it is.
+#[no_mangle]
+pub extern "C" fn problem() -> usize {
+    PROBLEM.with_borrow(String::len)
+}
+
+#[no_mangle]
+pub extern "C" fn problem_at() -> *const u8 {
+    PROBLEM.with_borrow(|text| text.as_ptr())
+}
+
+/// Takes a [`Request`] and gives the size of the answer, which is JSON.
+///
+/// # Safety
+/// See [`given`].
+#[no_mangle]
+pub unsafe extern "C" fn ask(at: *mut u8, size: usize) -> usize {
+    let request = given(at, size);
+    with(|state| {
+        let result = serde_json::from_slice(&request)
+            .map_err(Into::into)
+            .and_then(|request| state.ask(request));
+        let answer = result.unwrap_or_else(|error| json!({ "error": error.to_string() }));
+        state.give(answer.to_string().into_bytes())
+    })
+}
+
+/// Gives the contents of a file that was missing, or nothing if there is no such file.
+///
+/// # Safety
+/// See [`given`].
+#[no_mangle]
+pub unsafe extern "C" fn add_file(path: *mut u8, path_size: usize, at: *mut u8, size: usize) {
+    let path = String::from_utf8_lossy(&given(path, path_size)).into_owned();
+    let bytes = given(at, size);
+    with(|state| state.page.add_file(&path, bytes));
+}
+
+/// Takes a packet of the server. Gives how many metres it moved a predicted character, or -1 if it said
+/// nothing about one.
+///
+/// # Safety
+/// See [`given`].
+#[no_mangle]
+pub unsafe extern "C" fn receive(at: *mut u8, size: usize) -> f32 {
+    let packet = given(at, size);
+    with(|state| {
+        let correction = state.page.receive(&packet);
+        correction.map_or(-1.0, |(_, correction)| correction.moved)
+    })
+}
+
+/// Takes a step of a character with what its player holds down, as JSON.
+///
+/// # Safety
+/// See [`given`].
+#[no_mangle]
+pub unsafe extern "C" fn advance(id: ObjectId, at: *mut u8, size: usize) {
+    let input = serde_json::from_slice(&given(at, size)).unwrap_or_default();
+    with(|state| state.page.advance(id, &input));
+}
+
+/// Makes the packet with what the player held down. Gives its size, or 0 if there is nothing to send.
+#[no_mangle]
+pub extern "C" fn inputs(id: ObjectId) -> usize {
+    with(|state| {
+        let packet = state.page.inputs(id).unwrap_or_default();
+        state.give(packet)
+    })
+}
+
+/// Where to show a character: 3 numbers for the position, 4 for the rotation, and 1 if it stands. False
+/// if it is not predicted.
+///
+/// * `alpha` - How far it is from the last step to the next, from 0 to 1.
+/// * `dt` - Seconds since it was shown last.
+/// * `other` - The time at which the game shows the objects of others.
+#[no_mangle]
+pub extern "C" fn show(id: ObjectId, alpha: f32, dt: f32, other: f64) -> bool {
+    with(|state| {
+        let shown = state.page.show(id, alpha, dt, other);
+        let is_grounded = state
+            .page
+            .predictor(id)
+            .is_some_and(|own| own.is_grounded());
+        let Some((position, rotation)) = shown else {
+            return false;
+        };
+        let numbers = position.into_iter().chain(rotation);
+        state.give_numbers(numbers.chain([f32::from(u8::from(is_grounded))]));
+        true
+    })
+}
+
+/// The time at which a predicted character is shown, or -1.
+#[no_mangle]
+pub extern "C" fn shown_time(id: ObjectId, alpha: f32) -> f64 {
+    with(|state| state.page.predictor(id).map_or(-1.0, |own| own.time(alpha)))
+}
+
+/// Where an object with a path is at a time, as 7 numbers. False if it has none.
+#[no_mangle]
+pub extern "C" fn path(id: ObjectId, time: f64) -> bool {
+    with(|state| match state.page.path(id, time) {
+        Some((position, rotation)) => {
+            state.give_numbers(position.into_iter().chain(rotation));
+            true
+        }
+        None => false,
+    })
+}
+
+/// Says where an object is now, in a game without a server. It is told by packets otherwise.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub extern "C" fn see(
+    id: ObjectId,
+    time: f64,
+    x: f32,
+    y: f32,
+    z: f32,
+    a: f32,
+    b: f32,
+    c: f32,
+    w: f32,
+) {
+    with(|state| state.page.see(id, time, ([x, y, z], [a, b, c, w])));
+}
+
+/// Moves what stands on something with a path, as that is shown ahead of others. Takes where it was, and
+/// gives where to show it, as 7 numbers. False if that is the same.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub extern "C" fn carry(
+    id: ObjectId,
+    x: f32,
+    y: f32,
+    z: f32,
+    a: f32,
+    b: f32,
+    c: f32,
+    w: f32,
+    time: f64,
+    shown: f64,
+    dt: f32,
+) -> bool {
+    with(|state| {
+        match state
+            .page
+            .carry(id, ([x, y, z], [a, b, c, w]), time, shown, dt)
+        {
+            Some((position, rotation)) => {
+                state.give_numbers(position.into_iter().chain(rotation));
+                true
+            }
+            None => false,
+        }
+    })
+}
+
+/// What characters pushed since the last call, in a game without a server: for each the number of the
+/// object, 3 numbers for the velocity, and the force. Gives how many.
+#[no_mangle]
+pub extern "C" fn pushes() -> usize {
+    with(|state| {
+        let pushes = state.page.take_pushes();
+        let numbers = pushes.iter().flat_map(|push| {
+            let [x, y, z] = push.velocity;
+            [push.object as f32, x, y, z, push.force]
+        });
+        state.give_numbers(numbers);
+        pushes.len()
+    })
+}

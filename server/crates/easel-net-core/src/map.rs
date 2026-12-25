@@ -8,7 +8,7 @@
 use crate::loader::{Loader, Planned, Source};
 use crate::movement::{AnyMovement, Path};
 use crate::physics::{
-    array, build_collider, controller_of, direction, quat, rotation, vector, STEP,
+    array, build_collider, controller_of, direction, point, quat, rotation, vector, STEP,
 };
 use crate::scene::{BodyType, Pose};
 use easel_net::math::{
@@ -33,6 +33,10 @@ const MAX_GUESS: f64 = 0.5;
 const MAX_GAP: f64 = 0.15;
 /// How many places are kept of what is seen.
 const MAX_SEEN: usize = 16;
+/// Seconds after which a third of a change of [`Map::carry`] can still be seen.
+const EASE: f32 = 0.1;
+/// Something this many metres above another still stands on it.
+const STAND_GAP: f32 = 0.15;
 /// Things that push a character out of the way in one step, at most.
 const MAX_PUSHES: usize = 4;
 /// Predicted characters go through each other, and are pushed apart with this speed in metres per second.
@@ -70,6 +74,18 @@ impl Track {
         Self::Seen([(f64::NEG_INFINITY, place)].into())
     }
 
+    /// In seconds of the server.
+    fn at_time(&self, time: f64) -> Place {
+        match self {
+            Self::Known(_) => self.at((time / f64::from(STEP)) as Tick),
+            Self::Seen(places) => guess(places, time),
+            Self::Path { path, start, vars } => {
+                let pose = path.place(start, vars, time);
+                (pose.position, pose.rotation)
+            }
+        }
+    }
+
     fn at(&self, tick: Tick) -> Place {
         match self {
             Self::Known(places) => {
@@ -78,11 +94,7 @@ impl Track {
                     .or(places.front())
                     .map_or(([0.0; 3], NO_ROTATION), |(_, place)| *place)
             }
-            Self::Seen(places) => guess(places, seconds(tick)),
-            Self::Path { path, start, vars } => {
-                let pose = path.place(start, vars, seconds(tick));
-                (pose.position, pose.rotation)
-            }
+            _ => self.at_time(seconds(tick)),
         }
     }
 
@@ -203,6 +215,10 @@ pub struct Map {
     /// The colliders of objects that do not move now.
     resting: Bvh,
     moving: BTreeSet<ObjectId>,
+    /// Is another one if the scenery is.
+    number: u64,
+    /// How far things are shown from where they were, because what carries them is. See [`Map::carry`].
+    carried: BTreeMap<ObjectId, Vec3>,
 }
 
 impl Map {
@@ -217,7 +233,10 @@ impl Map {
             objects: BTreeMap::new(),
             resting: Bvh::new(),
             moving: BTreeSet::new(),
+            number: 0xcbf2_9ce4_8422_2325,
+            carried: BTreeMap::new(),
         };
+        map.note(&file.settings.gravity);
         let mut leaves = Vec::new();
         for part in loader.scenery(&file)? {
             let kind = part.rigidbody.map(|rigidbody| rigidbody.body_type);
@@ -228,10 +247,23 @@ impl Map {
                 continue;
             };
             let aabb = collider.compute_aabb();
+            map.note(aabb.mins.coords.as_slice());
+            map.note(aabb.maxs.coords.as_slice());
             leaves.push((index(map.colliders.insert(collider)) as usize, aabb));
         }
         map.scenery = Bvh::from_iter(BvhBuildStrategy::Binned, leaves);
         Ok(map)
+    }
+
+    fn note(&mut self, values: &[f32]) {
+        for value in values {
+            let mixed = self.number ^ u64::from(value.to_bits());
+            self.number = mixed.wrapping_mul(0x0100_0000_01b3);
+        }
+    }
+
+    pub fn number(&self) -> u64 {
+        self.number
     }
 
     /// Adds a networked object with its colliders, replacing one with the same number.
@@ -299,6 +331,7 @@ impl Map {
             return;
         };
         self.moving.remove(&id);
+        self.carried.remove(&id);
         for part in object.parts {
             if object.is_resting {
                 self.resting.remove(index(part.collider));
@@ -307,10 +340,6 @@ impl Map {
             self.colliders
                 .remove(part.collider, &mut islands, &mut self.bodies, false);
         }
-    }
-
-    fn is_soft(&self, id: ObjectId) -> bool {
-        self.objects.get(&id).is_some_and(|object| object.is_soft)
     }
 
     pub fn is_character(&self, id: ObjectId) -> bool {
@@ -399,6 +428,87 @@ impl Map {
 
     pub fn place(&self, id: ObjectId, tick: Tick) -> Option<Place> {
         Some(self.objects.get(&id)?.track.at(tick))
+    }
+
+    /// Where something with a path is at a time in seconds.
+    pub fn path(&self, id: ObjectId, time: f64) -> Option<Place> {
+        let track = &self.objects.get(&id)?.track;
+        matches!(track, Track::Path { .. }).then(|| track.at_time(time))
+    }
+
+    /// How far something without a path is from one time to another. Games show it where it was, and what
+    /// stands on it has to be shown there too.
+    pub fn lag(&self, id: ObjectId, from: f64, to: f64) -> Vec3 {
+        match self.objects.get(&id).map(|object| &object.track) {
+            Some(track @ Track::Seen(_)) => sub(track.at_time(to).0, track.at_time(from).0),
+            _ => [0.0; 3],
+        }
+    }
+
+    /// Something with a path is shown where it is now, and everything else where it was. So what stands on
+    /// it has to be shown further on too.
+    ///
+    /// * `place` - Where it was at `time`.
+    /// * `shown` - The time at which things with a path are shown.
+    pub fn carry(
+        &mut self,
+        id: ObjectId,
+        place: Place,
+        time: f64,
+        shown: f64,
+        dt: f32,
+    ) -> Option<Place> {
+        let mut to = place;
+        if let Some(carrier) = self.carrier(id, place, time) {
+            let (then, now) = (
+                at_place(carrier.at_time(time)),
+                at_place(carrier.at_time(shown)),
+            );
+            let moved = now * then.inverse() * at_place(place);
+            to = (array(&moved.translation.vector), quat(&moved.rotation));
+        }
+        let wanted = sub(to.0, place.0);
+        let before = self.carried.get(&id).copied().unwrap_or([0.0; 3]);
+        // Not at once, for when it steps on or off.
+        let offset = add(wanted, scale(sub(before, wanted), libm::expf(-dt / EASE)));
+        if length(offset) < 0.001 && to == place {
+            self.carried.remove(&id);
+            return None;
+        }
+        self.carried.insert(id, offset);
+        Some((add(place.0, offset), to.1))
+    }
+
+    /// The thing with a path that an object stands on.
+    fn carrier(&self, id: ObjectId, place: Place, time: f64) -> Option<&Track> {
+        let own = self.region(self.objects.get(&id)?, place)?;
+        let up = array(&direction(scale(self.gravity, -1.0)));
+        let middle = array(&own.center().coords);
+        for object in self.moving.iter().filter_map(|id| self.objects.get(id)) {
+            if !matches!(object.track, Track::Path { .. }) {
+                continue;
+            }
+            let Some(other) = self.region(object, object.track.at_time(time)) else {
+                continue;
+            };
+            // From its middle down to a bit below it.
+            let half = dot(array(&own.half_extents()), up.map(f32::abs));
+            let foot = sub(middle, scale(up, half + STAND_GAP));
+            let line = Aabb::from_points([point(middle), point(foot)]);
+            if other.intersects(&line) {
+                return Some(&object.track);
+            }
+        }
+        None
+    }
+
+    /// What an object takes up at a place.
+    fn region(&self, object: &Object, place: Place) -> Option<Aabb> {
+        let parts = object.parts.iter().filter_map(|part| {
+            let shape = self.colliders.get(part.collider)?.shape();
+            Some(shape.compute_aabb(&(at_place(place) * part.offset?)))
+        });
+        parts.reduce(|all, one| all.merged(&one))
     }
 
     /// Puts an object among those that move, or that do not.

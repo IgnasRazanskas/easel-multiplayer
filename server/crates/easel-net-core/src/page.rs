@@ -3,7 +3,7 @@
 
 use crate::files::Files;
 use crate::loader::{Loader, Source};
-use crate::map::{Map, Place, Tick, Track};
+use crate::map::{seconds, Map, Place, Push, Tick, Track};
 use crate::movement::{Kind, Movements, Settings};
 use crate::packages::Packages;
 use crate::predictor::{Correction, Predictor};
@@ -83,8 +83,8 @@ impl Page {
     /// Begins to predict a character. False if it is none, or nothing says how it moves.
     ///
     /// * `source` - As the server described it.
-    /// * `tick` - The step that the server will be at when something that is sent now arrives.
-    pub fn predict(&mut self, data: &SpawnData, tick: Tick) -> Result<bool> {
+    /// * `time` - Of the server when something that is sent now arrives, in seconds.
+    pub fn predict(&mut self, data: &SpawnData, time: f64) -> Result<bool> {
         let source = match (&data.prefab, &data.scene) {
             (Some(path), _) => Source::Prefab(path.clone()),
             (None, id) => Source::Scene(id.clone().unwrap_or_default()),
@@ -104,9 +104,19 @@ impl Page {
             .last_seen(data.id)
             .unwrap_or((data.position, data.rotation));
         let movement = make(&Settings(&first.components));
-        self.predictors
-            .insert(data.id, Predictor::new(data.id, movement, tick, place));
+        let tick = (time / seconds(1)).max(0.0) as Tick;
+        let is_alone = data.predicted.is_none();
+        self.predictors.insert(
+            data.id,
+            Predictor::new(data.id, movement, tick, place, is_alone),
+        );
         Ok(true)
+    }
+
+    /// Is another one if the code or the scenery is, so that nothing could be predicted right. The server
+    /// says its own in [`SpawnData::predicted`].
+    pub fn code(&self) -> String {
+        code_of(&self.movements, self.map.as_ref())
     }
 
     /// Ends that, such as when it gets another owner.
@@ -162,12 +172,51 @@ impl Page {
     }
 
     /// Where to show a character. See [`Predictor::show`].
-    pub fn show(&mut self, id: ObjectId, alpha: f32, dt: f32) -> Option<Place> {
-        Some(self.predictors.get_mut(&id)?.show(alpha, dt))
+    ///
+    /// * `other` - The time at which the game shows the objects of others.
+    pub fn show(&mut self, id: ObjectId, alpha: f32, dt: f32, other: f64) -> Option<Place> {
+        let own = self.predictors.get_mut(&id)?;
+        let lag = self.map.as_ref()?.lag(own.ground(), own.time(alpha), other);
+        Some(own.show(alpha, dt, lag))
+    }
+
+    /// Where an object with a path is at a time in seconds. None for others.
+    pub fn path(&self, id: ObjectId, time: f64) -> Option<Place> {
+        self.map.as_ref()?.path(id, time)
+    }
+
+    /// See [`Map::carry`].
+    pub fn carry(
+        &mut self,
+        id: ObjectId,
+        place: Place,
+        time: f64,
+        shown: f64,
+        dt: f32,
+    ) -> Option<Place> {
+        self.map.as_mut()?.carry(id, place, time, shown, dt)
+    }
+
+    /// Says where an object is, in a game without a server.
+    pub fn see(&mut self, id: ObjectId, time: f64, place: Place) {
+        if let Some(map) = &mut self.map {
+            map.set_seen(id, time, place, false);
+        }
+    }
+
+    /// What characters pushed since the last time, in a game without a server.
+    pub fn take_pushes(&mut self) -> Vec<Push> {
+        let own = self.predictors.values_mut();
+        own.flat_map(Predictor::take_pushes).collect()
     }
 
     /// Where something is at the step that the game shows of its own character.
     pub fn place(&self, id: ObjectId, tick: Tick) -> Option<Place> {
         self.map.as_ref()?.place(id, tick)
     }
+}
+
+/// See [`Page::code`].
+pub(crate) fn code_of(movements: &Movements, map: Option<&Map>) -> String {
+    format!("{}-{:016x}", movements.code(), map.map_or(0, Map::number))
 }

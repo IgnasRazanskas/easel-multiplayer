@@ -2,8 +2,9 @@
 //! that each input is there when the server gets to its step. When the server says where the character
 //! was, it takes that and repeats the steps since then. What that changes is shown smoothly.
 
-use crate::map::{Map, Place, Stand, Tick};
+use crate::map::{seconds, Map, Place, Push, Stand, Tick};
 use crate::movement::AnyMovement;
+use crate::physics::STEP;
 use easel_net::math::{add, distance, length, scale, sub, Quat, Vec3};
 use easel_net::packet::{Answer, Inputs};
 use easel_net::{ObjectId, Value};
@@ -54,15 +55,23 @@ pub struct Predictor {
     margins: Vec<i32>,
     /// Steps to take more or less than usual.
     extra: i32,
+    /// There is no server, so nothing is ever corrected.
+    is_alone: bool,
+    /// What it pushed since somebody asked, without a server.
+    pushes: Vec<Push>,
+    /// How far it is shown from where it is, because what it stands on is.
+    lag: Vec3,
 }
 
 impl Predictor {
     /// * `tick` - The step that the server will be at when an input that is sent now arrives.
+    /// * `is_alone` - Whether there is no server.
     pub(crate) fn new(
         id: ObjectId,
         movement: Box<dyn AnyMovement>,
         tick: Tick,
         place: Place,
+        is_alone: bool,
     ) -> Self {
         let state = vec![0; movement.state_size()];
         Self {
@@ -82,6 +91,9 @@ impl Predictor {
             offset: [0.0; 3],
             margins: Vec::new(),
             extra: 0,
+            is_alone,
+            pushes: Vec::new(),
+            lag: [0.0; 3],
         }
     }
 
@@ -91,6 +103,20 @@ impl Predictor {
 
     pub fn place(&self) -> Place {
         (self.stand.position, self.stand.rotation)
+    }
+
+    /// What it stands on, or 0.
+    pub fn ground(&self) -> ObjectId {
+        self.stand.ground
+    }
+
+    /// The time of what [`Predictor::show`] shows, in seconds of the server.
+    pub fn time(&self, alpha: f32) -> f64 {
+        seconds(self.tick) + f64::from((alpha - 1.0) * STEP)
+    }
+
+    pub(crate) fn take_pushes(&mut self) -> Vec<Push> {
+        std::mem::take(&mut self.pushes)
     }
 
     pub fn is_grounded(&self) -> bool {
@@ -110,7 +136,9 @@ impl Predictor {
             }
             self.previous = self.place();
             let step = self.take(map, self.tick, input.clone());
-            self.open.push_back(step);
+            if !self.is_alone {
+                self.open.push_back(step);
+            }
             self.tick += 1;
         }
         // More steps than one are no reason to jump ahead.
@@ -120,6 +148,9 @@ impl Predictor {
     fn take(&mut self, map: &mut Map, tick: Tick, input: Vec<u32>) -> Step {
         let (stand, state) = (&mut self.stand, &mut self.state);
         let outcome = map.step(self.id, tick, &*self.movement, stand, state, &input);
+        if self.is_alone {
+            self.pushes.extend(outcome.pushes);
+        }
         Step {
             tick,
             input,
@@ -239,11 +270,17 @@ impl Predictor {
     ///
     /// * `alpha` - How far it is from the last step to the next, from 0 to 1.
     /// * `dt` - Seconds since it was shown last.
-    pub fn show(&mut self, alpha: f32, dt: f32) -> Place {
-        self.offset = scale(self.offset, libm::expf(-dt / SMOOTHING));
+    /// * `lag` - How far what it stands on is shown from where it is.
+    pub fn show(&mut self, alpha: f32, dt: f32, lag: Vec3) -> Place {
+        let rest = libm::expf(-dt / SMOOTHING);
+        self.offset = scale(self.offset, rest);
+        self.lag = add(lag, scale(sub(self.lag, lag), rest));
         let (from, _) = self.previous;
         let position = add(from, scale(sub(self.stand.position, from), alpha));
-        (add(position, self.offset), self.rotation(alpha))
+        (
+            add(position, add(self.offset, self.lag)),
+            self.rotation(alpha),
+        )
     }
 
     fn rotation(&self, alpha: f32) -> Quat {

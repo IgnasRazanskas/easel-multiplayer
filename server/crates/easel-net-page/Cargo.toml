@@ -1,0 +1,19 @@
+[package]
+name = "easel-net-page"
+description = "Predicted movement as WebAssembly, for the page of an Easel game."
+version = "1.0.0"
+edition = "2021"
+license = "MIT"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+# Nothing here can be tested without a page. The tests of the package do that.
+test = false
+doctest = false
+
+[dependencies]
+easel-net-core = { path = "../easel-net-core", version = "1.0" }
+easel-movements = { path = "../easel-movements" }
+serde = { version = "1.0.183", features = ["derive"] }
+serde_json = "1"

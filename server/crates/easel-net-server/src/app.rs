@@ -76,8 +76,10 @@ impl App {
     ///
     /// * `make` - Makes the [`Game`]. Every server gets a new one.
     pub fn new<G: Game + 'static>(make: impl Fn() -> G + Send + Sync + 'static) -> Self {
+        let mut code = Code::new(make, easel_packages::packages());
+        code.set_movements(easel_movements::movements());
         Self {
-            code: Code::new(make, easel_packages::packages()),
+            code,
             relays: HashMap::new(),
         }
     }

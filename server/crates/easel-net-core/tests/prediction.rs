@@ -1,6 +1,7 @@
 //! A server and the game of one player, who predicts their character, without a network between them.
 
 use easel_net_core::math::distance;
+use easel_net_core::movement::Moving;
 use easel_net_core::packet::{decode, encode_answer, encode_transforms, Inputs, Packet};
 use easel_net_core::page::Page;
 use easel_net_core::{
@@ -97,7 +98,8 @@ impl Test {
             }
         }
         let data = spawns.iter().find(|data| data.id == own).unwrap();
-        assert!(page.predict(data, 0).unwrap());
+        assert_eq!(data.predicted, Some(page.code()));
+        assert!(page.predict(data, 0.0).unwrap());
         Self {
             server,
             page,
@@ -287,4 +289,70 @@ fn nobody_gets_more_steps_than_time_has_passed() {
     }
     let way = test.place()[0] + 15.0;
     assert!(way <= 5.0 + 0.01, "{way} m in a second");
+}
+
+#[test]
+fn is_thrown_by_server_code() {
+    let mut test = Test::new([0.0, 1.2, 0.0]);
+    test.run(30, 6, &Value::Null, |_| false);
+    let up = Moving {
+        vertical_speed: 10.0,
+    };
+    test.server.world_mut().set_movement_state(test.own, &up);
+    test.run(30, 6, &Value::Null, |_| false);
+    let now: Moving = test.server.world().movement_state(test.own);
+    assert!((now.vertical_speed - 5.1).abs() < 0.01, "{now:?}");
+    assert!(test.place()[1] > 4.0);
+    let own = test.page.predictor(test.own).unwrap();
+    // It is some steps ahead on the way up.
+    assert!(own.place().0[1] > 4.0);
+}
+
+#[test]
+fn walks_and_pushes_without_a_server() {
+    let mut page = Page::new(movements(), &Packages::default());
+    for (path, bytes) in files() {
+        page.add_file(&path, bytes);
+    }
+    page.start(SCENE).unwrap();
+    let spawn = |id: u32, more: Value| -> SpawnData {
+        let mut data = json!({
+            "id": id, "owner": 0, "authority": "server", "position": [0, 1.2, 0],
+            "rotation": [0, 0, 0, 1], "scale": [1, 1, 1], "vars": {}
+        });
+        for (name, value) in more.as_object().unwrap() {
+            data[name] = value.clone();
+        }
+        serde_json::from_value(data).unwrap()
+    };
+    let own = spawn(1, json!({ "prefab": PLAYER }));
+    let box_ = spawn(2, json!({ "scene": "Crate", "position": [3, 0.5, 0] }));
+    let lift = spawn(3, json!({ "scene": "Lift", "position": [0, 0.1, 8] }));
+    for data in [&own, &box_, &lift] {
+        page.spawn(data).unwrap();
+    }
+    assert!(page.predict(&own, 0.0).unwrap());
+    for _ in 0..60 {
+        page.advance(1, &json!({ "x": 1 }));
+    }
+    let shown = page.show(1, 1.0, 1.0, 0.0).unwrap().0;
+    assert!(shown[0] > 1.5 && shown[0] < 2.3, "{shown:?}");
+    let pushes = page.take_pushes();
+    assert!(pushes.iter().any(|push| push.object == 2));
+    assert!(page.take_pushes().is_empty());
+}
+
+#[test]
+fn shows_what_stands_on_a_lift_where_the_lift_is() {
+    let mut test = Test::new([0.0, 1.2, 0.0]);
+    let box_ = test.server.world().find("Crate").unwrap();
+    let rest = [0.0, 0.0, 0.0, 1.0];
+    // The lift is at 0.1 after a second, and half a metre higher after another half.
+    let on_it = test
+        .page
+        .carry(box_, ([0.0, 0.7, 8.0], rest), 1.0, 1.5, 10.0);
+    let (position, _) = on_it.unwrap();
+    assert!((position[1] - 1.2).abs() < 0.001, "{position:?}");
+    let beside = ([5.0, 0.5, 8.0], rest);
+    assert!(test.page.carry(box_, beside, 1.0, 1.5, 10.0).is_none());
 }

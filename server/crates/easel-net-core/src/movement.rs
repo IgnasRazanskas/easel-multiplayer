@@ -5,6 +5,8 @@
 //! random numbers, no variables outside of the state, and no `sin` of Rust, which is different on every
 //! system. [`crate::math`] has one that is not.
 
+pub use crate::walk::{Keys, Moving};
+
 use crate::map::Mover;
 use crate::packages::NULL;
 use crate::scene::Pose;
@@ -254,6 +256,7 @@ pub struct Movements {
     /// The package that adds some now. Empty for the game.
     package: String,
     kinds: HashMap<String, Kind>,
+    code: String,
 }
 
 impl Default for Movements {
@@ -268,9 +271,22 @@ impl Movements {
         let mut movements = Self {
             package: String::new(),
             kinds: HashMap::new(),
+            code: String::new(),
         };
         crate::walk::register(&mut movements);
         movements
+    }
+
+    /// * `code` - Is another one if anything about how characters move is.
+    pub fn of_code(code: &str) -> Self {
+        Self {
+            code: code.to_string(),
+            ..Self::new()
+        }
+    }
+
+    pub(crate) fn code(&self) -> &str {
+        &self.code
     }
 
     /// Adds how characters move.

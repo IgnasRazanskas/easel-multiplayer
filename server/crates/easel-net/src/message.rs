@@ -57,6 +57,9 @@ pub struct SpawnData {
     /// Relative to its parent.
     pub scale: Vec3,
     pub vars: Vars,
+    /// For a character whose player can predict it: which code and map the server moves it with.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub predicted: Option<String>,
 }
 
 /// What a game sends.

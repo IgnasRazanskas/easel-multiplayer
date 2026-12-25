@@ -88,7 +88,7 @@ pub(crate) fn vector(v: Vec3) -> Vector<Real> {
     Vector::new(v[0], v[1], v[2])
 }
 
-fn point(v: Vec3) -> Point<Real> {
+pub(crate) fn point(v: Vec3) -> Point<Real> {
     Point::new(v[0], v[1], v[2])
 }
 

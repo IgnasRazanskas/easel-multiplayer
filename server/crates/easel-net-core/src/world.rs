@@ -2,8 +2,9 @@ use crate::config::Config;
 use crate::files::Files;
 use crate::loader::{Loader, Planned, Source};
 use crate::map::{seconds, Map, Tick, Track};
-use crate::movement::{Kind, Movements, Path, Settings};
+use crate::movement::{words_of, Data, Kind, Movements, Path, Settings};
 use crate::packages::ComponentTypes;
+use crate::page::code_of;
 use crate::physics::{Body, BodyParts, Physics, Touch, STEP};
 use crate::predicted::Predicted;
 use crate::scene::{BodyType, NetworkObject, Pose};
@@ -556,6 +557,27 @@ impl World {
         }
     }
 
+    /// The state of a predicted character, such as its speeds. The type is that of its [`crate::Movement`],
+    /// for example [`crate::movement::Moving`] for `easel-net/walk`. Its default if it is not predicted.
+    pub fn movement_state<S: Data>(&self, id: ObjectId) -> S {
+        match self.objects.get(&id).map(|object| &object.drive) {
+            Some(Some(Drive::Character(own))) if own.state().len() == S::SIZE => {
+                S::read(&mut own.state().iter())
+            }
+            _ => S::default(),
+        }
+    }
+
+    /// Changes that, for example to throw a character into the air. The game of its player hears of it
+    /// after the time that a message takes, and goes there smoothly.
+    pub fn set_movement_state<S: Data>(&mut self, id: ObjectId, state: &S) {
+        if let Some(Drive::Character(own)) =
+            self.objects.get_mut(&id).and_then(|object| object.drive.as_mut())
+        {
+            own.set_state(words_of(state));
+        }
+    }
+
     pub fn is_grounded(&self, id: ObjectId) -> bool {
         let object = self.objects.get(&id);
         match object.map(|object| (&object.drive, object.body)) {
@@ -758,6 +780,8 @@ impl World {
             rotation: start.rotation,
             scale: object.scale,
             vars: object.vars.clone(),
+            predicted: matches!(object.drive, Some(Drive::Character(_)))
+                .then(|| code_of(&self.movements, self.map.as_ref())),
         })
     }
 

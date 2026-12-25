@@ -107,6 +107,18 @@ impl Predicted {
         }
     }
 
+    pub fn state(&self) -> &[u32] {
+        &self.now().state
+    }
+
+    /// Code of the server changes the state of its movement.
+    pub fn set_state(&mut self, state: Vec<u32>) {
+        if state.len() == self.movement.state_size() {
+            self.settle();
+            self.moments.back_mut().expect("there is always one").state = state;
+        }
+    }
+
     pub fn receive(&mut self, inputs: Inputs) {
         if inputs.size != self.movement.input_size() {
             return; // of a game with other movement

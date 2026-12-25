@@ -31,7 +31,10 @@ mod server;
 pub use app::App;
 pub use easel_net::{transport, Relay, ServerTransport};
 pub use easel_net_core::{
-    json, math, Authority, Behaviour, Component, Config, Game, ObjectId, Package, Packages,
-    PlayerId, PlayerInfo, Pose, RayHit, Result, Scope, Spawn, System, Value, World, TICK_RATE,
+    json, math, movement, Authority, Behaviour, Component, Config, Game, Movement, Movements,
+    Mover, ObjectId, Package, Packages, Path, PlayerId, PlayerInfo, Pose, RayHit, Result, Scope,
+    Settings, Spawn, System, Value, World, TICK_RATE,
 };
+#[doc(hidden)] // for tests, which compare it with what a page does
+pub use easel_net_core::page;
 pub use server::Server;

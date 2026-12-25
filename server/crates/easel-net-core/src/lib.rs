@@ -52,7 +52,7 @@ pub use easel_net::{
     json, math, Authority, ClientMessage, Error, ObjectId, PlayerId, PlayerInfo, Result,
     ServerMessage, SpawnData, Value, Vars,
 };
-pub use map::Mover;
+pub use map::{Mover, Push};
 pub use movement::{Movement, Movements, Path, Settings};
 pub use predictor::Correction;
 pub use packages::{Package, Packages};
