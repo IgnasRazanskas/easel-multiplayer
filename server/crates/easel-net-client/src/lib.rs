@@ -139,7 +139,8 @@ impl Client {
                 ClientEvent::Received(packet) => match decode::<ServerMessage>(&packet) {
                     Ok(Packet::Message(message)) => self.read(message, &mut events),
                     Ok(Packet::Transforms { transforms, .. }) => self.follow(&transforms),
-                    Err(_) => {} // from a newer server
+                    // Bots do not predict, and may hear of what a newer server has.
+                    Ok(Packet::Answer(_) | Packet::Inputs(_)) | Err(_) => {}
                 },
                 ClientEvent::Disconnected(reason) => {
                     self.is_ready = false;

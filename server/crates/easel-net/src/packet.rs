@@ -16,6 +16,10 @@ pub const MESSAGE: u8 = 1;
 pub const TRANSFORMS: u8 = 2;
 /// A message that may get lost, because a newer one follows soon.
 pub const QUICK: u8 = 3;
+/// How a predicted character was at a step, for its player.
+pub const ANSWER: u8 = 4;
+/// What a player held down in the last steps, for a predicted character.
+pub const INPUTS: u8 = 5;
 
 /// Small enough to not be split up on the way.
 const MAX_TRANSFORMS_SIZE: usize = 1150;
@@ -42,6 +46,81 @@ pub enum Packet<M> {
     Message(M),
     /// The time is that of the sender, in seconds.
     Transforms { time: f64, transforms: Vec<Transform> },
+    Answer(Answer),
+    Inputs(Inputs),
+}
+
+/// How a predicted character was before a step, with all inputs until then.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Answer {
+    pub id: ObjectId,
+    pub tick: u32,
+    /// Steps that the server has gone on since, partly with a guess.
+    pub behind: u8,
+    /// How many steps before its turn the newest input was there. Negative if it was late.
+    pub margin: i16,
+    /// The server put it somewhere else at once.
+    pub is_jump: bool,
+    /// Its place and the state of its movement, as only both sides know them.
+    pub words: Vec<u32>,
+}
+
+/// What a player held down, in one step after the other.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Inputs {
+    pub id: ObjectId,
+    pub first: u32,
+    /// Words of each input.
+    pub size: usize,
+    /// How many steps in a row had the same one.
+    pub runs: Vec<(u8, Vec<u32>)>,
+}
+
+pub fn encode_answer(answer: &Answer) -> Vec<u8> {
+    let mut packet = vec![ANSWER];
+    packet.extend(answer.id.to_le_bytes());
+    packet.extend(answer.tick.to_le_bytes());
+    packet.extend([answer.behind, u8::from(answer.is_jump)]);
+    packet.extend(answer.margin.to_le_bytes());
+    packet.extend(answer.words.iter().flat_map(|word| word.to_le_bytes()));
+    packet
+}
+
+pub fn encode_inputs(inputs: &Inputs) -> Vec<u8> {
+    let mut packet = vec![INPUTS];
+    packet.extend(inputs.id.to_le_bytes());
+    packet.extend(inputs.first.to_le_bytes());
+    packet.push(inputs.size as u8);
+    for (count, input) in &inputs.runs {
+        packet.push(*count);
+        packet.extend(input.iter().flat_map(|word| word.to_le_bytes()));
+    }
+    packet
+}
+
+fn read_answer(bytes: &[u8]) -> Option<Answer> {
+    let mut reader = Reader(bytes);
+    let id = u32::from_le_bytes(reader.take()?);
+    let tick = u32::from_le_bytes(reader.take()?);
+    let [behind, is_jump] = reader.take()?;
+    let margin = i16::from_le_bytes(reader.take()?);
+    let words = reader.words(reader.0.len() / 4)?;
+    let is_jump = is_jump != 0;
+    Some(Answer { id, tick, behind, margin, is_jump, words })
+}
+
+fn read_inputs(bytes: &[u8]) -> Option<Inputs> {
+    let mut reader = Reader(bytes);
+    let id = u32::from_le_bytes(reader.take()?);
+    let first = u32::from_le_bytes(reader.take()?);
+    let [size] = reader.take()?;
+    let size = usize::from(size);
+    let mut runs = Vec::new();
+    while !reader.0.is_empty() {
+        let [count] = reader.take()?;
+        runs.push((count, reader.words(size)?));
+    }
+    Some(Inputs { id, first, size, runs })
 }
 
 /// How a packet has to travel. Transports only see bytes, so they ask for it here.
@@ -143,6 +222,14 @@ pub fn decode<M: DeserializeOwned>(packet: &[u8]) -> Result<Packet<M>, String> {
         Some(&TRANSFORMS) => {
             read_transforms(&packet[1..]).ok_or_else(|| "The packet is cut off".to_string())
         }
+        Some(&ANSWER) => {
+            let answer = read_answer(&packet[1..]).map(Packet::Answer);
+            answer.ok_or_else(|| "The packet is cut off".to_string())
+        }
+        Some(&INPUTS) => {
+            let inputs = read_inputs(&packet[1..]).map(Packet::Inputs);
+            inputs.ok_or_else(|| "The packet is cut off".to_string())
+        }
         Some(kind) => Err(format!("Unknown packet {kind}")),
         None => Err("The packet is empty".to_string()),
     }
@@ -183,6 +270,10 @@ impl Reader<'_> {
         let bytes: [u8; N] = self.0.get(..N)?.try_into().ok()?;
         self.0 = &self.0[N..];
         Some(bytes)
+    }
+
+    fn words(&mut self, count: usize) -> Option<Vec<u32>> {
+        (0..count).map(|_| self.take().map(u32::from_le_bytes)).collect()
     }
 
     fn floats<const N: usize>(&mut self) -> Option<[f32; N]> {
