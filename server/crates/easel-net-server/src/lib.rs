@@ -35,6 +35,12 @@ pub use easel_net_core::{
     Mover, ObjectId, Package, Packages, Path, PlayerId, PlayerInfo, Pose, RayHit, Result, Scope,
     Settings, Spawn, System, Value, World, TICK_RATE,
 };
-#[doc(hidden)] // for tests, which compare it with what a page does
-pub use easel_net_core::page;
 pub use server::Server;
+
+/// What the page of a game runs, for tests that compare it with the server.
+#[doc(hidden)]
+pub mod page {
+    pub use easel_movements::movements;
+    pub use easel_net::SpawnData;
+    pub use easel_net_core::page::Page;
+}

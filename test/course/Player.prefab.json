@@ -1,0 +1,1 @@
+{"format":"easel-prefab","version":1,"name":"Player","scripts":{},"objects":[{"id":"player","name":"Player","parent":null,"components":[{"type":"transform","position":[0,0,0],"rotation":[0,0,0],"scale":[1,1,1]},{"type":"collider","shape":"capsule"},{"type":"character-controller"},{"type":"network-object","authority":"server","movement":"easel-net/walk"}]}]}
