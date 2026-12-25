@@ -236,6 +236,8 @@ load the scene again for a game from the beginning.
 - `app.network.state` stays `'offline'`, but `playerId` and `players` are filled.
 - `entity.network.isOwner` is true for objects that belong to the player, as online. So a script that takes input works the same way, if a rule spawned
   the character with an `owner`. In a game without any script with rules, everything belongs to the player offline.
+- Objects of the scene with the authority **Owner** belong to the player, such as the character of a game that is only for one player. On a server they
+  belong to nobody until a rule gives them to someone.
 - Rules start with the second step of physics, so things can be seen for about two frames before `serverStart` moved them.
 
 ### A game without single player

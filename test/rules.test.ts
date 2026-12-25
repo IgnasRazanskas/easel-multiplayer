@@ -353,6 +353,19 @@ it('lets rules use other objects, whichever is first', () => {
   expect(said.at(-1)).toEqual(['in', 'Door']);
 });
 
+it('gives the player what players move in the scene, until there is a server', () => {
+  chairs();
+  const character = { ...networked, authority: 'owner' };
+  game.addScene([object('Hero', character), object('Crate', networked)]);
+  const [hero, crate] = ['Hero', 'Crate'].map((name) => game.find(name).network!);
+  expect([hero!.isOwner, hero!.hasAuthority, crate!.isOwner]).toEqual([true, true, false]);
+  frame(3);
+  expect(rulesOf('Chair')['chair']!.app.network.findByName('Hero')!.network!.owner).toBe(1);
+  network.openSocket = () => ({ close: () => undefined }) as unknown as WebSocket;
+  network.connect('ws://localhost').catch(() => undefined);
+  expect(hero!.owner).toBe(0);
+});
+
 it('goes on after a mistake in a rule, and says where it was', async () => {
   class Broken extends NetworkScript {
     static scriptTags = [

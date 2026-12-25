@@ -119,7 +119,10 @@ export class LocalRules {
       if (tags?.includes(SPAWN_POINT)) this.addSpawnPoint(entity);
       if (!object) continue;
       const item = this.keep(new Item(object, scripts, kind === 'scene' ? id : null, entities));
-      if (kind === 'scene' && this.isActive) this.added.push(item);
+      if (kind === 'scene' && this.isActive) {
+        this.added.push(item);
+        this.give(item);
+      }
     }
     this.start();
     if (this.expected?.root === root) this.spawned(this.expected);
@@ -139,6 +142,11 @@ export class LocalRules {
     });
   }
 
+  /** What a player moves is theirs if there is only one, such as a character that is placed in the scene. */
+  give({ object, scene }) {
+    if (scene !== null && object.authority === 'owner') object.owner = PLAYER;
+  }
+
   /** Gets ready to play alone, if nobody connects. The rules run from the next steps on. */
   start() {
     if (this.isActive || this.network.state !== 'offline' || this.types.size === 0) return;
@@ -146,6 +154,7 @@ export class LocalRules {
     this.network.playerId = PLAYER;
     this.network.players = new Map([[PLAYER, this.player]]);
     this.added = [...this.known.values()].filter(({ scene }) => scene !== null);
+    for (const item of this.added) this.give(item);
     // Of what is predicted, if that began before.
     this.time = this.network.prediction.localTime ?? 0;
   }
@@ -161,6 +170,7 @@ export class LocalRules {
     this.added = [];
     this.events = [];
     this.time = this.alpha = 0;
+    for (const { object } of this.known.values()) object.owner = 0;
     for (const item of items) {
       item.object.id = item.object.owner = item.id = 0;
       if (item.prefab !== null) item.entity?.destroy();
