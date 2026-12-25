@@ -1,0 +1,9 @@
+[package]
+name = "easel-net-client"
+description = "Joins the servers of Easel games from Rust: for bots, tests and other programs."
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+easel-net = { path = "../easel-net" }

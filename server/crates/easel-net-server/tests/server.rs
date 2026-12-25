@@ -1,0 +1,300 @@
+//! Runs whole games in memory: a server, and clients that join it.
+
+use easel_net::memory::MemoryNetwork;
+use easel_net_client::{Client, Event, RpcTarget};
+use easel_net_server::{json, App, Behaviour, Config, Game, ObjectId, PlayerId, Server, Value, World};
+use std::path::PathBuf;
+
+const PLAYER: &str = "prefabs/Player.prefab.json";
+
+struct TestGame;
+
+impl Game for TestGame {
+    fn accept(&mut self, _world: &World, name: &str, _data: &Value) -> Result<(), String> {
+        if name == "Mallory" {
+            return Err("Not you.".to_string());
+        }
+        Ok(())
+    }
+
+    fn rpc(&mut self, world: &mut World, from: PlayerId, name: &str, args: &Value) {
+        if name == "chat" {
+            world.broadcast("chat", json!({ "from": from, "text": args }));
+        }
+    }
+}
+
+/// Can be damaged by calls, and goes away then.
+struct Crate {
+    health: i64,
+}
+
+impl Behaviour for Crate {
+    fn spawned(&mut self, world: &mut World, id: ObjectId) {
+        world.set_var(id, "health", self.health);
+    }
+
+    fn rpc(&mut self, world: &mut World, id: ObjectId, _from: PlayerId, name: &str, args: &Value) {
+        if name == "damage" {
+            self.health -= args.as_i64().unwrap_or(0);
+            world.set_var(id, "health", self.health);
+            if self.health <= 0 {
+                world.call(id, "break", Value::Null);
+                world.despawn(id);
+            }
+        }
+    }
+}
+
+/// Moves how its owner tells it to.
+struct Driven;
+
+impl Behaviour for Driven {
+    fn tick(&mut self, world: &mut World, id: ObjectId, dt: f32) {
+        let x = world.input(id)["x"].as_f64().unwrap_or(0.0) as f32;
+        world.set_velocity(id, [x * 60.0 * dt, 0.0, 0.0]);
+    }
+}
+
+/// A folder with a scene and prefabs, deleted afterwards.
+struct Project(PathBuf);
+
+impl Project {
+    fn new(name: &str) -> Self {
+        let folder = std::env::temp_dir().join(format!("easel-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(folder.join("scenes")).unwrap();
+        std::fs::create_dir_all(folder.join("prefabs")).unwrap();
+        let project = Self(folder);
+        project.write(
+            "scenes/Main.scene.json",
+            json!({ "name": "Main", "objects": [
+                { "id": "floor", "name": "Floor", "parent": null, "components": [
+                    { "type": "transform", "scale": [20, 1, 20] }, { "type": "collider" }
+                ] },
+                { "id": "start", "name": "Start", "parent": null, "tags": ["spawn-point"],
+                  "components": [{ "type": "transform", "position": [3, 2, 0] }] },
+                { "id": "crate", "name": "Crate", "parent": null, "components": [
+                    { "type": "transform", "position": [0, 4, 0] },
+                    { "type": "collider" },
+                    { "type": "rigidbody" },
+                    { "type": "network-object", "behaviour": "crate" }
+                ] }
+            ] }),
+        );
+        project.prefab(PLAYER, json!({ "authority": "owner" }));
+        project.prefab("prefabs/Driven.prefab.json", json!({ "behaviour": "driven" }));
+        project
+    }
+
+    fn write(&self, path: &str, content: Value) {
+        std::fs::write(self.0.join(path), content.to_string()).unwrap();
+    }
+
+    fn prefab(&self, path: &str, mut network: Value) {
+        network["type"] = json!("network-object");
+        self.write(
+            path,
+            json!({ "objects": [{ "id": "root", "name": "Root", "parent": null, "components": [
+                { "type": "collider" },
+                { "type": "rigidbody", "gravityScale": 0 },
+                network
+            ] }] }),
+        );
+    }
+
+    fn server(&self) -> (Server, MemoryNetwork) {
+        let (transport, network) = MemoryNetwork::create();
+        let config = Config {
+            public: self.0.clone(),
+            player_prefab: Some(PLAYER.to_string()),
+            max_players: 2,
+            ..Config::default()
+        };
+        let app = App::new(|| TestGame)
+            .behaviour("crate", || Crate { health: 10 })
+            .behaviour("driven", || Driven);
+        (app.server(&config, vec![Box::new(transport)]).unwrap(), network)
+    }
+}
+
+impl Drop for Project {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn join(server: &mut Server, network: &MemoryNetwork, name: &str) -> (Client, Vec<Event>) {
+    let mut client = Client::new(Box::new(network.connect()), name, Value::Null);
+    client.poll();
+    server.tick();
+    let events = client.poll();
+    (client, events)
+}
+
+fn ticks(server: &mut Server, count: usize) {
+    for _ in 0..count {
+        server.tick();
+    }
+}
+
+#[test]
+fn tells_a_new_player_everything() {
+    let project = Project::new("join");
+    let (mut server, network) = project.server();
+    let (mut ada, events) = join(&mut server, &network, "Ada");
+    assert_eq!(events.last(), Some(&Event::Ready));
+    let own = ada.owned();
+    assert_eq!(own.len(), 1);
+    let own = ada.object(own[0]).unwrap();
+    assert_eq!(own.prefab.as_deref(), Some(PLAYER));
+    assert_eq!(own.position, [3.0, 2.0, 0.0], "at the spawn point");
+    let scenery = ada.objects().find(|o| o.scene.as_deref() == Some("crate"));
+    assert_eq!(scenery.unwrap().vars["health"], 10);
+
+    let (bob, _) = join(&mut server, &network, "Bob");
+    assert_eq!(bob.objects().count(), 3);
+    let events = ada.poll();
+    assert!(events.contains(&Event::PlayerJoined(bob.player())));
+    assert!(events.contains(&Event::Spawned(bob.owned()[0])));
+}
+
+#[test]
+fn says_why_someone_cannot_join() {
+    let project = Project::new("reject");
+    let (mut server, network) = project.server();
+    let reason = |events: Vec<Event>| match events.last() {
+        Some(Event::Disconnected(reason)) => reason.clone(),
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(reason(join(&mut server, &network, "Mallory").1), "Not you.");
+    let _ada = join(&mut server, &network, "Ada");
+    let _bob = join(&mut server, &network, "Bob");
+    assert_eq!(reason(join(&mut server, &network, "Eve").1), "The game is full.");
+}
+
+#[test]
+fn simulates_objects_of_the_scene() {
+    let project = Project::new("physics");
+    let (mut server, network) = project.server();
+    let (mut ada, _) = join(&mut server, &network, "Ada");
+    let id = server.world().find("Crate").unwrap();
+    ticks(&mut server, 120);
+    ada.poll();
+    let height = ada.object(id).unwrap().position[1];
+    assert!((height - 1.0).abs() < 0.05, "It fell to {height}");
+}
+
+#[test]
+fn runs_behaviours() {
+    let project = Project::new("behaviours");
+    let (mut server, network) = project.server();
+    let (mut ada, _) = join(&mut server, &network, "Ada");
+    let id = server.world().find("Crate").unwrap();
+    ada.call(id, "damage", 4, RpcTarget::Server);
+    ticks(&mut server, 4);
+    ada.poll();
+    assert_eq!(ada.object(id).unwrap().vars["health"], 6);
+    ada.call(id, "damage", 6, RpcTarget::Server);
+    server.tick();
+    let events = ada.poll();
+    let health = Event::VarsChanged(id, vec!["health".to_string()]);
+    let broken = Event::Rpc {
+        id,
+        name: "break".to_string(),
+        args: Value::Null,
+        from: 0,
+    };
+    let at = |event: &Event| events.iter().position(|e| e == event).unwrap();
+    assert!(at(&health) < at(&broken) && at(&broken) < at(&Event::Despawned(id)));
+
+    ada.call(0, "chat", "Hi", RpcTarget::Server);
+    server.tick();
+    let said = json!({ "from": ada.player(), "text": "Hi" });
+    assert!(ada
+        .poll()
+        .iter()
+        .any(|e| matches!(e, Event::Rpc { id: 0, args, .. } if *args == said)));
+}
+
+#[test]
+fn only_takes_from_owners_what_is_theirs() {
+    let project = Project::new("authority");
+    let (mut server, network) = project.server();
+    let (mut ada, _) = join(&mut server, &network, "Ada");
+    let (mut bob, _) = join(&mut server, &network, "Bob");
+    let id = ada.owned()[0];
+    let turned = easel_net_server::math::NO_ROTATION;
+    ada.move_to(id, [8.0, 2.0, 1.0], turned);
+    ada.set_var(id, "color", "red");
+    ada.call(id, "wave", Value::Null, RpcTarget::Others);
+    // Bob's client lets him do this, as a modified game would. The server does not.
+    bob.call(id, "wave", Value::Null, RpcTarget::All);
+    ticks(&mut server, 4);
+    let events = bob.poll();
+    assert_eq!(bob.object(id).unwrap().position, [8.0, 2.0, 1.0]);
+    assert_eq!(bob.object(id).unwrap().vars["color"], "red");
+    let waves = events
+        .iter()
+        .filter(|e| matches!(e, Event::Rpc { name, .. } if name == "wave"));
+    assert_eq!(waves.count(), 1);
+
+    server.world_mut().teleport(id, [0.0, 9.0, 0.0], turned);
+    ada.move_to(id, [8.0, 2.0, 1.0], turned); // it does not know yet
+    ticks(&mut server, 4);
+    assert!(ada.poll().contains(&Event::Teleported(id)));
+    ticks(&mut server, 4);
+    bob.poll();
+    assert_eq!(ada.object(id).unwrap().position, [0.0, 9.0, 0.0]);
+    assert_eq!(bob.object(id).unwrap().position, [0.0, 9.0, 0.0]);
+
+    ada.leave();
+    server.tick();
+    let events = bob.poll();
+    assert!(events.contains(&Event::Despawned(id)));
+    assert!(events.contains(&Event::PlayerLeft(ada.player())));
+}
+
+#[test]
+fn moves_objects_by_the_input_of_their_owner() {
+    let project = Project::new("input");
+    let (mut server, network) = project.server();
+    let (mut ada, _) = join(&mut server, &network, "Ada");
+    let spawn = easel_net_server::Spawn::new("prefabs/Driven.prefab.json")
+        .at([0.0, 9.0, 0.0])
+        .owned_by(ada.player())
+        .var("team", 2);
+    let id = server.world_mut().spawn(spawn).unwrap();
+    server.tick();
+    ada.poll();
+    assert_eq!(ada.object(id).unwrap().vars["team"], 2);
+    ada.send_input(id, json!({ "x": 2 }));
+    ticks(&mut server, 60);
+    ada.poll();
+    let x = ada.object(id).unwrap().position[0];
+    assert!((x - 2.0).abs() < 0.2, "It is at {x}");
+}
+
+#[test]
+fn plays_over_a_real_connection() {
+    let project = Project::new("websocket");
+    let transport = easel_net::websocket::WebSocketServer::bind("127.0.0.1:0").unwrap();
+    let address = format!("ws://127.0.0.1:{}", transport.port());
+    let config = Config {
+        public: project.0.clone(),
+        ..Config::default()
+    };
+    let app = App::new(|| TestGame);
+    let mut server = app.server(&config, vec![Box::new(transport)]).unwrap();
+    let client = std::thread::spawn(move || {
+        let mut client = Client::connect(&address, "Ada").unwrap();
+        for _ in 0..500 {
+            if client.poll().contains(&Event::Ready) {
+                return client.objects().count();
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        0
+    });
+    server.run(|| !client.is_finished());
+    assert_eq!(client.join().unwrap(), 1);
+}

@@ -1,0 +1,151 @@
+//! The messages between games and servers. `network.js` of a project has the other side of them.
+//!
+//! To add one, add a variant here and handle it in `server.rs` and `network.js`. Raise
+//! [`crate::PROTOCOL_VERSION`] if older games would misunderstand it.
+
+use crate::math::{Quat, Vec3};
+use crate::{ObjectId, PlayerId};
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
+
+/// The variables of an object, by name.
+pub type Vars = Map<String, Value>;
+
+/// Who moves an object and sets its variables.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Authority {
+    #[default]
+    Server,
+    Owner,
+}
+
+/// Whose code a game wants to call.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RpcTarget {
+    #[default]
+    Server,
+    All,
+    Others,
+    Owner,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PlayerInfo {
+    pub id: PlayerId,
+    pub name: String,
+    /// Whatever the game of the player sent along, such as the chosen character.
+    #[serde(default)]
+    pub data: Value,
+}
+
+/// An object as it is when a game first hears about it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SpawnData {
+    pub id: ObjectId,
+    /// Path of the prefab below `public/`, for objects that are not in the scene.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prefab: Option<String>,
+    /// Its id in the scene file, for those that are.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scene: Option<String>,
+    pub owner: PlayerId,
+    pub authority: Authority,
+    pub position: Vec3,
+    pub rotation: Quat,
+    /// Relative to its parent.
+    pub scale: Vec3,
+    pub vars: Vars,
+}
+
+/// What a game sends.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "t", rename_all = "kebab-case", rename_all_fields = "camelCase")]
+pub enum ClientMessage {
+    Hello {
+        version: u32,
+        name: String,
+        #[serde(default)]
+        data: Value,
+    },
+    Rpc {
+        id: ObjectId,
+        name: String,
+        #[serde(default)]
+        args: Value,
+        #[serde(default)]
+        to: RpcTarget,
+    },
+    Vars {
+        id: ObjectId,
+        vars: Vars,
+    },
+    Input {
+        id: ObjectId,
+        seq: u32,
+        #[serde(default)]
+        data: Value,
+    },
+    Ping {
+        time: f64,
+    },
+}
+
+/// What a server sends.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "t", rename_all = "kebab-case", rename_all_fields = "camelCase")]
+pub enum ServerMessage {
+    Welcome {
+        version: u32,
+        player: PlayerId,
+        tick_rate: u32,
+        send_rate: u32,
+        scene: String,
+        time: f64,
+        players: Vec<PlayerInfo>,
+    },
+    /// The game cannot join, or has to leave. The connection closes after it.
+    Reject {
+        reason: String,
+    },
+    /// Everything that was there when the game joined has been sent.
+    Ready,
+    Join {
+        player: PlayerInfo,
+    },
+    Leave {
+        player: PlayerId,
+    },
+    Spawn {
+        object: SpawnData,
+    },
+    Despawn {
+        id: ObjectId,
+    },
+    Owner {
+        id: ObjectId,
+        owner: PlayerId,
+    },
+    /// The server moves an object that the game of its owner moves otherwise. That game answers with
+    /// a transform that has the teleport flag.
+    Teleport {
+        id: ObjectId,
+        position: Vec3,
+        rotation: Quat,
+    },
+    Vars {
+        id: ObjectId,
+        vars: Vars,
+    },
+    Rpc {
+        id: ObjectId,
+        name: String,
+        args: Value,
+        from: PlayerId,
+    },
+    Pong {
+        time: f64,
+        server: f64,
+    },
+}

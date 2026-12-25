@@ -1,0 +1,71 @@
+{
+  "version": 1,
+  "client": [
+    { "t": "hello", "version": 1, "name": "Ada", "data": { "color": "red" } },
+    { "t": "rpc", "id": 7, "name": "fire", "args": [1, 2], "to": "server" },
+    { "t": "vars", "id": 7, "vars": { "health": 90 } },
+    { "t": "input", "id": 7, "seq": 3, "data": { "x": 1.5 } },
+    { "t": "ping", "time": 12.5 }
+  ],
+  "server": [
+    {
+      "t": "welcome",
+      "version": 1,
+      "player": 1,
+      "tickRate": 60,
+      "sendRate": 20,
+      "scene": "scenes/Main.scene.json",
+      "time": 4.5,
+      "players": [{ "id": 1, "name": "Ada", "data": null }]
+    },
+    { "t": "reject", "reason": "The game is full." },
+    { "t": "ready" },
+    { "t": "join", "player": { "id": 2, "name": "Bob", "data": null } },
+    { "t": "leave", "player": 2 },
+    {
+      "t": "spawn",
+      "object": {
+        "id": 7,
+        "prefab": "prefabs/Player.prefab.json",
+        "owner": 1,
+        "authority": "owner",
+        "position": [0.0, 1.5, 0.0],
+        "rotation": [0.0, 0.0, 0.0, 1.0],
+        "scale": [1.0, 1.0, 1.0],
+        "vars": { "health": 100 }
+      }
+    },
+    {
+      "t": "spawn",
+      "object": {
+        "id": 8,
+        "scene": "crate-1",
+        "owner": 0,
+        "authority": "server",
+        "position": [0.0, 0.5, 0.0],
+        "rotation": [0.0, 0.0, 0.0, 1.0],
+        "scale": [1.0, 1.0, 1.0],
+        "vars": {}
+      }
+    },
+    { "t": "despawn", "id": 7 },
+    { "t": "owner", "id": 8, "owner": 2 },
+    { "t": "teleport", "id": 7, "position": [0.0, 1.5, 0.0], "rotation": [0.0, 0.0, 0.0, 1.0] },
+    { "t": "vars", "id": 7, "vars": { "health": 80 } },
+    { "t": "rpc", "id": 7, "name": "hit", "args": null, "from": 0 },
+    { "t": "pong", "time": 12.5, "server": 20.25 }
+  ],
+  "transforms": {
+    "time": 1.5,
+    "transforms": [
+      { "id": 7, "position": [1, -2, 0.5], "rotation": [0, 0, 0, 1] },
+      { "id": 258, "position": [0, 0, 0], "scale": [2, 2, 2], "teleport": true }
+    ],
+    "hex": "02000000000000f83f020007000000030000803f000000c00000003f0000000000000000000000000000803f020100000d000000000000000000000000000000400000004000000040"
+  },
+  "euler": [
+    { "degrees": [90, 0, 0], "quaternion": [0.70710678, 0, 0, 0.70710678] },
+    { "degrees": [10, 20, 30], "quaternion": [0.03813458, 0.18930786, 0.23929834, 0.95154852] },
+    { "degrees": [-45, 170, 5], "quaternion": [-0.07346702, 0.91803305, 0.38437666, 0.06381586] }
+  ]
+}

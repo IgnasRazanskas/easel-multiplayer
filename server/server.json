@@ -1,0 +1,8 @@
+{
+  "public": "../public",
+  "scene": "scenes/Main.scene.json",
+  "playerPrefab": null,
+  "listen": "0.0.0.0:7777",
+  "maxPlayers": 16,
+  "sendRate": 20
+}

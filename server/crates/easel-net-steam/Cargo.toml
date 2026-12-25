@@ -1,0 +1,10 @@
+[package]
+name = "easel-net-steam"
+description = "Lets players of Easel games join each other over the relay servers of Steam."
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+easel-net = { path = "../easel-net" }
+steamworks = "0.12"
