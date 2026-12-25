@@ -3,6 +3,7 @@ name = "easel-net"
 description = "Packets and transports shared by the servers and clients of Easel games."
 version = "1.0.0"
 edition = "2021"
+license = "MIT"
 publish = false
 
 [features]

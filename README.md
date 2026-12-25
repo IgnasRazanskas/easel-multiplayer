@@ -71,3 +71,7 @@ cd server && cargo test --workspace
 
 The game and the server have to speak the same version of the protocol: `PROTOCOL_VERSION` is in
 `network-protocol.js` and in `server/crates/easel-net/src/lib.rs`.
+
+## License
+
+[MIT](LICENSE)

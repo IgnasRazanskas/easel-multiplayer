@@ -3,6 +3,7 @@ name = "easel-net-core"
 description = "The world of an Easel game without a network: scenes, physics, and the code of the game and its packages."
 version = "1.0.0"
 edition = "2021"
+license = "MIT"
 publish = false
 
 [dependencies]

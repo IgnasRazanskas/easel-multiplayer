@@ -3,6 +3,7 @@ name = "easel-net-steam"
 description = "Lets players of Easel games join each other over the relay servers of Steam."
 version = "1.0.0"
 edition = "2021"
+license = "MIT"
 publish = false
 
 [dependencies]
