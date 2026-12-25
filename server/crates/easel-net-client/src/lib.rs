@@ -44,8 +44,12 @@ pub enum Event {
     Disconnected(String),
     PlayerJoined(PlayerId),
     PlayerLeft(PlayerId),
+    /// It is in the game, or came near again after [`Event::Far`].
     Spawned(ObjectId),
+    /// It is not in the game anymore.
     Despawned(ObjectId),
+    /// It is still there, but too far away to hear of it.
+    Far(ObjectId),
     OwnerChanged(ObjectId),
     /// The names of what changed.
     VarsChanged(ObjectId, Vec<String>),
@@ -114,7 +118,7 @@ impl Client {
         self.players.values()
     }
 
-    /// All objects, with their newest position and variables.
+    /// All objects that are near enough to hear of them, with their newest position and variables.
     pub fn objects(&self) -> impl Iterator<Item = &SpawnData> {
         self.objects.values()
     }
@@ -215,10 +219,15 @@ impl Client {
                 events.push(Event::Spawned(object.id));
                 self.objects.insert(object.id, object);
             }
-            ServerMessage::Despawn { id } => {
+            ServerMessage::Despawn { id, .. } => {
                 self.objects.remove(&id);
                 self.input_seqs.remove(&id);
                 events.push(Event::Despawned(id));
+            }
+            ServerMessage::Far { id } => {
+                self.objects.remove(&id);
+                self.input_seqs.remove(&id);
+                events.push(Event::Far(id));
             }
             ServerMessage::Owner { id, owner } => {
                 if let Some(object) = self.objects.get_mut(&id) {

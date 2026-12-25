@@ -43,6 +43,7 @@ mod physics;
 mod scene;
 mod scope;
 mod simulation;
+mod views;
 mod walk;
 mod world;
 
@@ -62,4 +63,5 @@ pub use physics::{RayHit, STEP, TICK_RATE};
 pub use scene::Pose;
 pub use scope::Scope;
 pub use simulation::Simulation;
-pub use world::{Audience, Place, Spawn, World};
+pub use views::View;
+pub use world::{Audience, Hears, Place, Spawn, World};

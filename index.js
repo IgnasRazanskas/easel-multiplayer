@@ -115,7 +115,7 @@ function scopeOf(target, name, make) {
 /**
  * The network side of an entity with a Network Object component, at `entity.network`.
  *
- * Events: `spawn`, `despawn`, `owner` (new, old), `vars` (changed), `var:<name>` (value, old),
+ * Events: `spawn`, `far`, `despawn`, `owner` (new, old), `vars` (changed), `var:<name>` (value, old),
  * `rpc:<name>` (args, from) and `corrected` (metres).
  */
 export class NetworkObject extends EventHandler {
@@ -124,8 +124,12 @@ export class NetworkObject extends EventHandler {
   /** The player it belongs to. 0 for the server. */
   owner = 0;
   vars = {};
-  /** True from when the server spawned it until it is gone or the game disconnects. */
+  /** True from when the server spawned it until it is gone, far away or the game disconnects. */
   isSpawned = false;
+  /** Whether it was created just now. False if it was there before this game heard of it. */
+  isNew = false;
+  /** Whether the server has it, but does not say more, because it is too far away from this player. */
+  isFar = false;
   /** Whether this game moves it at once, with the movement that its server runs too. */
   isPredicted = false;
   /** Whether it stands on something. Only known while it is predicted. */
@@ -163,7 +167,7 @@ export class NetworkObject extends EventHandler {
 
   /** Whether someone else decides about it: a server, or the rules of a game that is played alone. */
   get hasRules() {
-    return this.isSpawned || this.network.rules.isActive;
+    return this.isSpawned || this.isFar || this.network.rules.isActive;
   }
 
   /** Whether it belongs to this player. Also true offline without rules, so the same scripts work there. */
@@ -178,7 +182,7 @@ export class NetworkObject extends EventHandler {
 
   /** Whether it follows what the server says. Its physics body does not simulate then. */
   get isRemote() {
-    return this.isSpawned && !this.hasAuthority;
+    return (this.isSpawned || this.isFar) && !this.hasAuthority;
   }
 
   /** Sets one variable, or several with an object. Only with authority. */
@@ -210,6 +214,7 @@ export class NetworkObject extends EventHandler {
       console.warn(`Only the code of "${owner}" on the server can make its calls to games.`);
       return false;
     }
+    if (this.isFar) return false;
     if (this.isSpawned) {
       this.flushVars(); // so what was set before arrives before
       return this.network.send({ t: 'rpc', id: this.id, name, args, to });
@@ -257,9 +262,9 @@ export class NetworkObject extends EventHandler {
 
   // --- For the network -------------------------------------------------------------------------
 
-  spawned({ id, owner, authority, vars, position, rotation, scale }) {
+  spawned({ id, owner, authority, vars, position, rotation, scale, isNew = false }) {
     const { entity } = this;
-    Object.assign(this, { id, owner, vars: { ...vars }, isSpawned: true });
+    Object.assign(this, { id, owner, vars: { ...vars }, isNew, isSpawned: true, isFar: false });
     this.authority = authority ?? this.settings.authority;
     this.changes = {};
     this.sentInput = this.held = this.pressed = this.sent = this.shown = null;
@@ -276,9 +281,16 @@ export class NetworkObject extends EventHandler {
 
   /** The server or this game ended it. The entity can stay, if it is one of the scene. */
   despawned() {
-    if (!this.isSpawned) return;
+    if (!this.isSpawned && !this.isFar) return;
     this.fire('despawn');
-    Object.assign(this, { isSpawned: false, id: 0, owner: 0, snapshots: [] });
+    Object.assign(this, { isSpawned: false, isFar: false, id: 0, owner: 0, snapshots: [] });
+    this.updateBody();
+  }
+
+  /** It stays as it was seen last, if its entity does. */
+  wentFar() {
+    this.fire('far');
+    Object.assign(this, { isSpawned: false, isFar: true, id: 0, snapshots: [] });
     this.updateBody();
   }
 
@@ -456,7 +468,7 @@ const rotation = new Quat();
  * The connection of a game to its server, at `app.network`.
  *
  * Events: `connected`, `disconnected` (reason), `playerjoin` (player), `playerleave` (player),
- * `spawn` (entity), `despawn` (entity) and `rpc:<name>` (args, from).
+ * `spawn` (entity), `far` (entity), `despawn` (entity) and `rpc:<name>` (args, from).
  */
 export class Network extends EventHandler {
   /** @type {'offline' | 'connecting' | 'online'} */
@@ -468,6 +480,11 @@ export class Network extends EventHandler {
   scene = null;
   /** The names of the packages that have code on the server. Empty while offline. */
   serverPackages = [];
+  /**
+   * If the server only tells what is near: the ids of the objects of the scene that are not in the game
+   * anymore. Otherwise null.
+   */
+  gone = null;
   /** Seconds that a message to the server and its answer take. */
   latency = 0;
   /** Seconds that other objects are shown late, to move smoothly. Null: twice the send interval. */
@@ -641,6 +658,7 @@ export class Network extends EventHandler {
   tell = onlyRules('app.network.tell');
   broadcast = onlyRules('app.network.broadcast');
   kick = onlyRules('app.network.kick');
+  setView = onlyRules('app.network.setView');
 
   // --- The connection --------------------------------------------------------------------------
 
@@ -692,7 +710,11 @@ export class Network extends EventHandler {
     this.records.clear();
     this.waiting = [];
     for (const record of records) this.remove(record);
-    for (const object of this.sceneObjects.values()) object.show();
+    this.gone = null;
+    for (const object of this.sceneObjects.values()) {
+      if (object.isFar) object.despawned();
+      object.show();
+    }
     this.players.clear();
     this.playerId = 0;
     this.latency = 0;
@@ -797,7 +819,7 @@ export class Network extends EventHandler {
       if (record) {
         this.bind(record, object);
         this.waiting.push(record); // its scripts have not started yet
-      } else if (this.isOnline) object.hide();
+      } else if (this.isOnline) this.leaveOut(object);
     }
   }
 
@@ -842,20 +864,41 @@ export class Network extends EventHandler {
     else record.replay();
   }
 
+  /** What it knew of an object, which does not get packets anymore. */
+  forget(id) {
+    const record = this.records.get(id);
+    this.records.delete(id);
+    this.prediction.remove(id);
+    return record;
+  }
+
   bind(record, object) {
     record.object = object;
     object.spawned(record.data);
     this.fire('spawn', object.entity);
   }
 
-  remove(record) {
+  /** @param isFar - The server still has it, but it is too far away. */
+  remove(record, isFar = false) {
     record.isRemoved = true;
     const { object, data } = record;
     if (!object) return; // its prefab still loads
-    this.fire('despawn', object.entity);
-    object.despawned();
-    if (data.scene) object.hide();
-    else object.entity.destroy();
+    this.take(object, isFar);
+    if (!data.scene) object.entity.destroy();
+  }
+
+  /** Takes an object out of the game. One of the scene keeps its entity. */
+  take(object, isFar) {
+    this.fire(isFar ? 'far' : 'despawn', object.entity);
+    if (isFar) object.wentFar();
+    else object.despawned();
+    if (!isFar && object.sceneId !== undefined) object.hide();
+  }
+
+  /** For an object of the scene that the server did not spawn. */
+  leaveOut(object) {
+    if (this.gone && !this.gone.has(object.sceneId)) this.take(object, true);
+    else object.hide(); // the server destroyed it before this player came
   }
 
   async ready() {
@@ -865,9 +908,7 @@ export class Network extends EventHandler {
     if (this.connection !== connection || !connection) return;
     clearTimeout(connection.timer);
     this.state = 'online';
-    for (const object of this.sceneObjects.values()) {
-      if (!object.isSpawned) object.hide(); // the server destroyed it before this player came
-    }
+    for (const object of this.sceneObjects.values()) if (!object.isSpawned) this.leaveOut(object);
     this.fire('connected');
     connection.resolve(this);
   }
@@ -939,10 +980,11 @@ class SpawnRecord {
 
 /** What to do with each message of the server. Newer servers can send others, which are ignored. */
 const HANDLERS = {
-  welcome(network, { player, sendRate, precision, scene, time, players, packages = [] }) {
+  welcome(network, { player, sendRate, precision, scene, time, players, packages = [], gone }) {
     network.playerId = player;
     network.scene = scene;
     network.serverPackages = packages;
+    network.gone = gone ? new Set(gone) : null;
     network.sendInterval = 1 / sendRate;
     network.precision = precision;
     network.offset = time - network.now();
@@ -960,15 +1002,20 @@ const HANDLERS = {
     if (left) network.fire('playerleave', left);
   },
   spawn: (network, { object }) => network.addRecord(object),
-  despawn(network, { id }) {
-    const record = network.records.get(id);
-    network.records.delete(id);
-    network.prediction.remove(id);
-    if (record) network.remove(record);
+  despawn(network, { id, scene }) {
+    if (scene) network.gone?.add(scene);
+    const record = network.forget(id);
+    if (record) return network.remove(record);
+    const object = network.sceneObjects.get(scene);
+    if (object?.isFar) network.take(object, false);
+  },
+  far(network, { id }) {
+    const record = network.forget(id);
+    if (record) network.remove(record, true);
   },
   owner(network, { id, owner }) {
     const record = network.records.get(id);
-    if (!record) return;
+    if (!record || record.latest.owner === owner) return; // a game that just heard of it knows
     record.latest.owner = owner;
     network.prediction.onChange(record);
     record.run((object) => object.changeOwner(owner));

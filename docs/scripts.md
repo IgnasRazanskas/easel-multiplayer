@@ -89,14 +89,14 @@ seen by rules. Use `@synced` for what both need.
 - Rules change them like any field: `this.sitter = 3`, `this.items.push('key')`, `this.scores[id] += 1`. Easel finds out
   by itself what changed and sends the field as a whole, about 20 times a second.
 - In games they can only be read. Setting one there prints an error and changes nothing.
-- Players who join later get them as they are then.
+- Players who join later get them as they are then, and so do those who come near an object that was [too far away](multiplayer.md#only-what-is-near).
 - `<field>Changed(value, old)` runs in every game right after `postInitialize`, with the value of then and `undefined` as `old`.
   After that it runs when the value changed. Put what players see in it, so it is right for those who join late too.
 - The value that the class gives a field is the first one. An attribute can be synced as well: `@attribute` and `@synced` in the same comment.
 
 ### Calls
 
-- Calls are for what happens once. Players who join later do not get them.
+- Calls are for what happens once. Players who join later do not get them, and neither do those who are [too far away](multiplayer.md#only-what-is-near).
 - A game that calls a function with `@server` goes on at once and gets nothing back: what the rule returns is lost. Let
   the rule change a synced field, or call a function with `@owner`.
 - In a function with `@server`, `this.caller` is the player who called it: `{ id, name, data }`. It is null if another rule did.
@@ -163,19 +163,20 @@ PlayCanvas and Easel, with the same names:
 | `on('triggerstart', (other) => …)`, `triggerend`, `collisionstart`, `collisionend` | Another object touches it. `other` is null for something without a Network Object, such as the ground                |
 | `destroy()`                                                                        | Removes it in all games. An object of the scene is back when the scene is loaded again                               |
 
-| Of `this.app`                                           | Meaning                                                                                                                                              |
-| ------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `network.spawn(prefab, options)`                        | [Creates a prefab](#spawning) in all games                                                                                                           |
-| `network.players`                                       | A `Map` of all players by their ids: `{ id, name, data }`                                                                                            |
-| `network.findScripts(name)`                             | All scripts with rules that have this name, as a list                                                                                                |
-| `network.findByName(name)`, `network.find(id)`          | An entity with a Network Object, or null                                                                                                             |
-| `network.nextSpawnPoint()`                              | Takes turns between the objects of the scene with the tag `spawn-point`                                                                              |
-| `network.tell(player, name, args)`                      | Calls `app.network.on('rpc:<name>', (args) => …)` in the game of one player, for what is not about an object. `args` is one of the [values](#values) |
-| `network.broadcast(name, args)`                         | The same in all games                                                                                                                                |
-| `network.kick(player, reason)`                          | Removes a player                                                                                                                                     |
-| `network.time`                                          | Seconds since the rules started                                                                                                                      |
-| `physics.raycast(origin, direction, distance, exclude)` | As in games, see `physics`: `{ entity, distance, point, normal }` or null. `entity` is null for what has no Network Object                           |
-| `on`, `once`, `off`, `fire`                             | Events between rules. Games do not hear them                                                                                                         |
+| Of `this.app`                                           | Meaning                                                                                                                                                                                        |
+| ------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `network.spawn(prefab, options)`                        | [Creates a prefab](#spawning) in all games                                                                                                                                                     |
+| `network.players`                                       | A `Map` of all players by their ids: `{ id, name, data }`                                                                                                                                      |
+| `network.findScripts(name)`                             | All scripts with rules that have this name, as a list                                                                                                                                          |
+| `network.findByName(name)`, `network.find(id)`          | An entity with a Network Object, or null                                                                                                                                                       |
+| `network.nextSpawnPoint()`                              | Takes turns between the objects of the scene with the tag `spawn-point`                                                                                                                        |
+| `network.tell(player, name, args)`                      | Calls `app.network.on('rpc:<name>', (args) => …)` in the game of one player, for what is not about an object. `args` is one of the [values](#values)                                           |
+| `network.broadcast(name, args)`                         | The same in all games                                                                                                                                                                          |
+| `network.kick(player, reason)`                          | Removes a player                                                                                                                                                                               |
+| `network.setView(player, from)`                         | Where a player looks from, if the game only sends [what is near](multiplayer.md#only-what-is-near): an entity, which it follows, a `Vec3`, or null for the player's own object as at the start |
+| `network.time`                                          | Seconds since the rules started                                                                                                                                                                |
+| `physics.raycast(origin, direction, distance, exclude)` | As in games, see `physics`: `{ entity, distance, point, normal }` or null. `entity` is null for what has no Network Object                                                                     |
+| `on`, `once`, `off`, `fire`                             | Events between rules. Games do not hear them                                                                                                                                                   |
 
 `setTimeout`, `setInterval`, `async` functions, `console.log`, `performance.now()` and other modules of the project work too, as long as
 those do not need a browser. `new Vec3()`, `Quat`, `math` and the like of `playcanvas` are there.

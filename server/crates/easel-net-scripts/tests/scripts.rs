@@ -47,6 +47,7 @@ const RULES: &str = "
         joined(about) { say(JSON.parse(about)); say(host.setOwner(1, 9), host.setOwner(1, 1)); },
         left: (id) => say('left', id),
         called(id, name, args, from) {
+            if (name === 'chair.look') return host.setView(from, ...JSON.parse(args));
             say(id, name, JSON.parse(args), from, JSON.parse(host.input(1)));
             host.send(0, 'player', from, 'heard', '[1]');
         },
@@ -67,6 +68,10 @@ fn object(id: &str, name: &str, position: [f32; 3], more: Value) -> Value {
 }
 
 fn game() -> Simulation {
+    game_with(&Config::default())
+}
+
+fn game_with(config: &Config) -> Simulation {
     let body = json!({ "type": "rigidbody", "gravityScale": 0 });
     let collider = json!({ "type": "collider" });
     let network = json!({ "type": "network-object" });
@@ -85,7 +90,7 @@ fn game() -> Simulation {
     let files = files.map(|(path, json)| (path.to_string(), json.to_string().into_bytes()));
     let mut code = Code::new(|| Nothing, Packages::new("{}"));
     code.set_scripts(|_| Ok(Some(Box::new(GameScripts::new(RULES, None)?))));
-    Simulation::with_files(&Config::default(), &code, files).unwrap()
+    Simulation::with_files(config, &code, files).unwrap()
 }
 
 /// What the scripts said since the last time.
@@ -177,6 +182,39 @@ fn tells_scripts_of_players_and_their_calls() {
     game.leave(1);
     let told = take(&mut game, chair, &mut seen);
     assert_eq!(told, [json!(["left", 1]), json!(["owner", [1, 0, 1]])]);
+}
+
+#[test]
+fn lets_scripts_say_where_a_player_looks_from() {
+    let mut game = game_with(&Config {
+        view_distance: 10.0,
+        ..Config::default()
+    });
+    game.add_player(PlayerInfo {
+        id: 1,
+        name: "Ada".to_string(),
+        data: Value::Null,
+    });
+    game.joined(1); // which gives them the chair
+    let bag = Spawn::new("prefabs/Bag.prefab.json").at([100.0, 0.0, 0.0]);
+    let bag = game.world_mut().spawn(bag).unwrap();
+    let chair = game.world().scene_object("chair").unwrap();
+    let mut look = |view: Value| {
+        let call = ClientMessage::Rpc {
+            id: chair,
+            name: "chair.look".to_string(),
+            args: view,
+            to: RpcTarget::Server,
+        };
+        game.receive(1, call);
+        game.look_for(1);
+        game.knows(1, bag)
+    };
+    assert!(!look(json!(["own", 0, 0, 0, 0])));
+    assert!(look(json!(["object", bag, 0, 0, 0])));
+    assert!(!look(json!(["place", 0, 0, 0, 0])));
+    assert!(look(json!(["place", 0, 95, 0, 0])));
+    assert!(!look(json!(["own", 0, 0, 0, 0])));
 }
 
 #[test]

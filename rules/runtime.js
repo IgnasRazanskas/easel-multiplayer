@@ -8,6 +8,7 @@ import {
   RulesAsset,
   RulesEntity,
   RulesMarker,
+  RulesPlace,
   RulesPrefab,
 } from './entity.js';
 import { Errors } from './errors.js';
@@ -138,6 +139,7 @@ export class Rules {
       broadcast: (name, args) => this.send(null, 'all', 0, name, args),
       kick: (player, reason = 'You were removed from the game.') =>
         host.kick(idOfPlayer(player), String(reason)),
+      setView: (player, from) => this.setView(idOfPlayer(player), from),
     };
     Object.defineProperty(network, 'time', { enumerable: true, get: () => host.time() });
     explain(
@@ -186,6 +188,17 @@ export class Rules {
       normal: new Vec3(n[5], n[6], n[7]),
     };
     return { entity: n[0] ? this.entity(n[0]) : null, ...hit };
+  }
+
+  /** @param from - An entity, a place, or nothing for the player's own object. */
+  setView(player, from) {
+    if (from === null || from === undefined) return this.host.setView(player, 'own', 0, 0, 0, 0);
+    if (from instanceof RulesEntity) return this.host.setView(player, 'object', from.id, 0, 0, 0);
+    const { x, y, z } = from instanceof RulesPlace ? from.getPosition() : from;
+    if (Number.isFinite(x + y + z)) return this.host.setView(player, 'place', 0, x, y, z);
+    throw new Error(
+      'setView needs an entity, a position, or null for the own object of the player.',
+    );
   }
 
   send(entity, to, player, name, args) {

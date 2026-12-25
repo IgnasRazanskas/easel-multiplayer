@@ -210,6 +210,8 @@ class RulesNetworkObject {
   /** Of a player. The server is none. */
   isOwner = false;
   hasAuthority = true;
+  /** Only for players. */
+  isFar = false;
 
   constructor(entity, owner, prefab) {
     this.#entity = entity;
@@ -245,7 +247,10 @@ class RulesNetworkObject {
 }
 explain(
   RulesNetworkObject.prototype,
-  ['vars', 'set', 'call', 'on', 'once', 'scope', 'sendInput', 'isPredicted', 'isGrounded'],
+  [
+    ...['vars', 'set', 'call', 'on', 'once', 'scope', 'sendInput'],
+    ...['isPredicted', 'isGrounded', 'isNew'],
+  ],
   (name) =>
     `Rules cannot use this.entity.network.${name}. A field with @synced is there for all games, and a function with @all or @owner runs in them.`,
 );

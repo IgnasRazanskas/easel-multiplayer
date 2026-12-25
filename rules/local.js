@@ -494,6 +494,7 @@ export class LocalRules {
         const name = point?.name ?? 'Spawn Point';
         return JSON.stringify({ name, position: [x, y, z], rotation: [rx, ry, rz, w] });
       },
+      setView: () => {}, // nothing is far away here
       kick: (_, reason) => console.warn(`Rules removed the player: ${reason}`),
       log: (text) => console.log(text),
       error: showInPage,
@@ -558,6 +559,7 @@ export class LocalRules {
     const real = this.known.get(root.network) ?? this.keep(new Item(this.network.addObject(root)));
     real.prefab = real.object.prefab = prefab;
     real.object.owner = object.owner;
+    real.object.isNew = true;
     this.enter(real, id);
     const entity = rules.entity(id);
     entity.name = root.name;

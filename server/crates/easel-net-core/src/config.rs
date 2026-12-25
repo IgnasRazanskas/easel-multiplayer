@@ -27,6 +27,9 @@ pub struct Config {
     /// How exactly games hear where things are, in metres. A world of tiny things needs smaller steps, and
     /// larger ones take less data.
     pub precision: f32,
+    /// Players only hear of objects up to this many metres from them. 0 for all, however far away they are. A
+    /// Network Object can have its own distance.
+    pub view_distance: f32,
     /// Seconds that what a player of a predicted character does can be late and still count. More help
     /// players with bad connections, and let others see them corrected further back.
     pub late_inputs: f32,
@@ -49,6 +52,7 @@ impl Default for Config {
             max_players: 16,
             send_rate: 20,
             precision: 0.0005,
+            view_distance: 0.0,
             late_inputs: 0.3,
             play_alone: true,
             steam_app: 480,

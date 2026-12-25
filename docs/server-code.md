@@ -323,7 +323,7 @@ of the package to `crates/easel-packages/packages.json`.
 ## What is not possible yet
 
 - `sendInput` in the name of a package. The input of an object is that of the game, and `world.input(id)` reads it.
-- Variables that only the owner of an object gets. Every player gets all of them.
+- Variables that only the owner of an object gets. Every player who [hears of the object](multiplayer.md#only-what-is-near) gets all of them.
 - Telling the code of the game on the server that something happened. A package can have functions that the game calls, and the game can look at its variables.
 - Code for components on objects that are not networked, such as children in a spawned prefab.
 - Another package with the same crate names, or two versions of a package, in one game.

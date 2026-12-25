@@ -196,6 +196,8 @@ pub struct NetworkObject {
     pub sync_position: bool,
     pub sync_rotation: bool,
     pub sync_scale: bool,
+    /// Up to how many metres players hear of it. 0 for the `viewDistance` of the game, and less for everywhere.
+    pub view_distance: f32,
 }
 
 impl Default for NetworkObject {
@@ -207,6 +209,7 @@ impl Default for NetworkObject {
             sync_position: true,
             sync_rotation: true,
             sync_scale: false,
+            view_distance: 0.0,
         }
     }
 }

@@ -8,6 +8,7 @@ const FIELDS = {
   syncPosition: [true, boolean],
   syncRotation: [true, boolean],
   syncScale: [false, boolean],
+  viewDistance: [0, Number.isFinite],
 };
 
 /** The settings of a Network Object component, with defaults for what is left out. */

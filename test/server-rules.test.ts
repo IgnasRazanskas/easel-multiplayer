@@ -1,7 +1,7 @@
 // @vitest-environment node
 // The same scripts in a game that is played alone, and on a real server.
 import { resolve } from 'node:path';
-import { type Entity } from 'playcanvas';
+import { Vec3, type Entity } from 'playcanvas';
 import { afterAll, afterEach, beforeAll, expect, it, vi } from 'vitest';
 import { buildMovement, canBuild } from './build-movement.js';
 import { type SceneObject } from './fake-game';
@@ -25,7 +25,7 @@ const SCENE = {
       id: 'Arena',
       components: [
         place(0, 0, 0),
-        network,
+        { ...network, viewDistance: -1 },
         { type: 'script:arena', attributes: { goal: 'Goal', power: 7 } },
       ],
     },
@@ -204,6 +204,37 @@ it.runIf(hasServer)('lets a player host next to the server, with the same rules'
   await play(() => host.chair.sitter !== 0);
   expect(host.chair.sitter).toBe(guest.network.playerId);
   expect([other.network.players.size, other.chair.sitter]).toEqual([1, 0]);
+});
+
+it.runIf(hasServer)('lets rules say from where a player hears of things', async () => {
+  const warnings = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+  const settings = { public: 'public', listen: `127.0.0.1:${PORT}`, viewDistance: 50 };
+  ground.write('near.json', JSON.stringify(settings));
+  await ground.startServer('--config', 'near.json');
+  const [ada, bob] = [createGame(), createGame()];
+  await ground.join(ada, { data: { from: [0, 0, 0] } });
+  await ground.join(bob, { data: { from: [900, 0, 0] } });
+  const isFar = ({ chair }: typeof ada): boolean => chair.entity.network!.isFar;
+  expect([isFar(ada), isFar(bob)]).toEqual([false, true]);
+  // The stage is the whole game, so everybody hears of it.
+  expect(bob.arena.entity.network!.isFar).toBe(false);
+  bob.chair.sit();
+  expect(warnings.mock.lastCall![0]).toContain('because it is too far away from this player');
+
+  ada.chair.sit();
+  await play(() => ada.chair.sitter === ada.network.playerId);
+  await play(() => bob.arena.said.length === ada.arena.said.length);
+  expect(bob.chair.sitter).toBe(0);
+  // What is far away is nothing for rules, and an entity that they know is followed.
+  bob.arena.show(bob.network.playerId, bob.chair.entity);
+  bob.arena.show(bob.network.playerId, new Vec3(0, 0, 49));
+  await play(() => !isFar(bob));
+  expect(bob.chair.sitter).toBe(ada.network.playerId);
+  ada.arena.show(bob.network.playerId, new Vec3(0, 0, 900));
+  await play(() => isFar(bob));
+  ada.arena.show(bob.network.playerId, ada.chair.entity);
+  await play(() => !isFar(bob));
+  expect(ground.printed).not.toContain('error');
 });
 
 /** The game moves its character at once, with the same steps as the rules. */

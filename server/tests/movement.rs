@@ -38,6 +38,7 @@ fn gets_to_the_same_places_as_in_a_page() {
         rotation: [0.0, 0.0, 0.0, 1.0],
         scale: [1.0; 3],
         vars: Default::default(),
+        is_new: false,
         predicted: None,
     };
     let player = SpawnData {

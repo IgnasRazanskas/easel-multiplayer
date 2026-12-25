@@ -5,7 +5,7 @@ use crate::kinds::Kinds;
 use crate::physics::{Touch, STEP};
 use crate::scene::Pose;
 use crate::scope::Scope;
-use crate::world::{Audience, Event, World};
+use crate::world::{Audience, Event, Hears, World};
 use easel_net::packet::{Answer, Inputs};
 use easel_net::{
     ClientMessage, ObjectId, PlayerId, PlayerInfo, Result, RpcTarget, ServerMessage, Transform,
@@ -214,6 +214,39 @@ impl Simulation {
     pub fn send_vars(&mut self) {
         self.with_scripts(|scripts, world| scripts.flush(world));
         self.world.send_all_changes();
+    }
+
+    /// Whether players only hear of what is near them.
+    pub fn has_views(&self) -> bool {
+        self.world.has_views()
+    }
+
+    /// Which objects of the scene are gone, for a game that is told so little that it could not know.
+    pub fn gone(&self) -> Option<Vec<String>> {
+        self.world.gone()
+    }
+
+    /// Messages about what came near players and what is far away now, for each whose turn it is. Those of
+    /// [`Simulation::take_messages`] come before.
+    pub fn look(&mut self) -> Vec<(PlayerId, Vec<ServerMessage>)> {
+        self.world.look(None)
+    }
+
+    /// The same for one player at once.
+    pub fn look_for(&mut self, player: PlayerId) -> Vec<ServerMessage> {
+        let messages = self.world.look(Some(player)).into_iter();
+        messages.flat_map(|(_, messages)| messages).collect()
+    }
+
+    /// What a player gets of a message for them. Ask once for each message, in the order in which they are
+    /// sent.
+    pub fn hears(&mut self, player: PlayerId, message: &ServerMessage) -> Hears {
+        self.world.hears(player, message)
+    }
+
+    /// Whether a player hears where an object is.
+    pub fn knows(&self, player: PlayerId, id: ObjectId) -> bool {
+        self.world.knows(player, id)
     }
 
     /// What to send, and to whom.

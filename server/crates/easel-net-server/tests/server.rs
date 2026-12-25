@@ -8,7 +8,9 @@ use easel_net::{
 };
 use easel_net_client::math::Vec3;
 use easel_net_client::{Client, Event, RpcTarget};
-use easel_net_server::{json, App, Behaviour, Config, Game, ObjectId, PlayerId, Server, Value, World};
+use easel_net_server::{
+    json, App, Behaviour, Config, Game, ObjectId, PlayerId, Server, Value, View, World,
+};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -468,6 +470,107 @@ fn lets_objects_at_rest_take_turns() {
     assert_eq!(times.len(), 200);
     let (least, most) = (times.values().min(), times.values().max());
     assert!(least >= Some(&4) && most <= Some(&8), "{least:?} to {most:?} times");
+}
+
+/// The numbers in the names of the rocks that a game hears of: those of `fill_with_rocks`, by where they are.
+fn rocks(client: &Client) -> Vec<usize> {
+    let rocks = client.objects().filter(|object| object.scene.is_some());
+    let mut rocks: Vec<usize> = rocks.map(|rock| rock.position[0] as usize).collect();
+    rocks.sort_unstable();
+    rocks
+}
+
+#[test]
+fn only_tells_what_is_near_with_a_view_distance() {
+    let project = Project::new("near");
+    project.fill_with_rocks(40);
+    let (transport, network) = MemoryNetwork::create();
+    let config = Config {
+        view_distance: 10.0,
+        ..project.config()
+    };
+    let mut server = project.server_as(&config, transport);
+    let turned = easel_net_server::math::NO_ROTATION;
+    let (mut ada, events) = join(&mut server, &network, "Ada");
+    assert_eq!(events.last(), Some(&Event::Ready));
+    let own = ada.owned()[0];
+    assert!(ada.object(own).unwrap().is_new, "it was made for her");
+    assert_eq!(rocks(&ada), Vec::from_iter(0..=10));
+    let near = ada.objects().find(|object| object.scene.is_some()).unwrap();
+    assert!(!near.is_new, "it was there before");
+    let (first, last) = (server.world().objects()[0], server.world().objects()[39]);
+
+    // What she cannot hear, she hears once she is there.
+    server.world_mut().set_var(last, "color", "red");
+    server.world_mut().call(last, "roll", Value::Null);
+    ticks(&mut server, 4);
+    assert_eq!(ada.poll(), []);
+    ada.move_to(own, [39.0, 0.0, 0.0], turned);
+    ticks(&mut server, 4);
+    let events = ada.poll();
+    assert!(events.contains(&Event::Far(first)) && events.contains(&Event::Spawned(last)));
+    assert!(!events.contains(&Event::Despawned(first)), "it is not gone");
+    assert_eq!(rocks(&ada), Vec::from_iter(29..40));
+    assert_eq!(ada.object(last).unwrap().vars["color"], "red");
+    server.world_mut().call(last, "roll", Value::Null);
+    server.world_mut().teleport(last, [39.0, 3.0, 0.0], turned);
+    ticks(&mut server, 4);
+    assert!(matches!(&ada.poll()[..], [Event::Rpc { id, .. }] if *id == last));
+    assert_eq!(ada.object(last).unwrap().position[1], 3.0);
+
+    // The game has the scene, so it hears which of it are gone, wherever they are.
+    server.world_mut().despawn(first);
+    let second = server.world().objects()[0];
+    server.world_mut().spawn(easel_net_server::Spawn::new(PLAYER)).unwrap(); // far away
+    server.tick();
+    assert_eq!(ada.poll(), [Event::Despawned(first)]);
+
+    // What is hers comes along, with what is said to it in the same tick.
+    server.world_mut().set_owner(second, ada.player());
+    server.world_mut().call_owner(second, "taken", Value::Null);
+    ticks(&mut server, 1);
+    let events = ada.poll();
+    assert!(matches!(&events[..], [Event::Spawned(a), Event::Rpc { id: b, .. }] if (*a, *b) == (second, second)));
+    assert_eq!(ada.object(second).unwrap().owner, ada.player());
+
+    // Code can let her look from somewhere else.
+    server.world_mut().set_owner(second, 0);
+    server.world_mut().set_view(ada.player(), View::Place([20.0, 0.0, 0.0]));
+    ticks(&mut server, 4);
+    ada.poll();
+    assert_eq!(rocks(&ada), Vec::from_iter(10..=31), "31 is only just further than 10 metres");
+    assert_eq!(ada.owned(), [own]);
+}
+
+#[test]
+fn says_which_objects_of_the_scene_are_gone() {
+    let project = Project::new("gone");
+    project.fill_with_rocks(40);
+    let welcome = |view_distance: f32| {
+        let (transport, network) = MemoryNetwork::create();
+        let config = Config {
+            view_distance,
+            ..project.config()
+        };
+        let mut server = project.server_as(&config, transport);
+        let gone = server.world().scene_object("rock-30").unwrap();
+        server.world_mut().despawn(gone);
+        let mut bob = network.connect();
+        bob.send(Channel::Reliable, &hello("Bob"));
+        server.tick();
+        let mut events = Vec::new();
+        bob.poll(&mut events);
+        let gone = events.iter().find_map(|event| match event {
+            ClientEvent::Received(packet) => match decode(packet) {
+                Ok(Packet::Message(ServerMessage::Welcome { gone, .. })) => Some(gone),
+                _ => None,
+            },
+            _ => None,
+        });
+        gone.unwrap()
+    };
+    assert_eq!(welcome(10.0), Some(vec!["rock-30".to_string()]));
+    assert_eq!(welcome(0.0), None, "everything that it does not hear of is gone");
 }
 
 #[test]

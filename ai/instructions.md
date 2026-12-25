@@ -11,6 +11,8 @@ Do not write your own WebSocket code or server.
   `"movement": "easel-net/walk"`, or the function `predictedUpdate` of a `NetworkScript`. Read `easel-net/prediction` first. Never write `public/easel-net/`.
 - Take input and move the camera only if `entity.network.isOwner`.
 - Anyone can call a function with `@server` at any time: check in it whether the caller may do that, is close enough and not too fast.
+- For a big world with many networked objects, set `"viewDistance"` in `server.json` in metres, and `"viewDistance": -1` in the `network-object` of
+  what all have to know. Effects for new or destroyed objects then use `entity.network.isNew` and the event `despawn`, not `initialize` and `destroy`.
 - For players behind routers, use `host({ relay: 'steam' })` and `"steamApp"` in `server.json`.
 - Errors in rules are in `read_console`. The tool `easel_net_read_server` has all that the server printed, such as `console.log` of rules.
 - Only **Build Game** makes the finished server; `npm run build` does not.

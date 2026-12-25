@@ -475,6 +475,74 @@ it('lets the server simulate objects of the scene, and gives them back afterward
   expect(entity.getPosition().y).toBeLessThan(0.5);
 });
 
+it('tells what is far away from what is gone', async () => {
+  const at = (id: string, x: number): SceneObject =>
+    object(id, ...[{ type: 'transform', position: [x, 0, 0] }, { type: 'rigidbody' }], {
+      type: 'network-object',
+    });
+  app.start();
+  game.addScene([at('Near', 1), at('Tree', 200), at('Rock', 300)]);
+  const heard: string[] = [];
+  for (const event of ['spawn', 'far', 'despawn'])
+    network.on(event, ({ name }: Entity) => heard.push(`${event} ${name}`));
+  const joined = network.connect('ws://test');
+  const socket = sockets.at(-1)!;
+  socket.open();
+  const { object: own } = playerOf(7, 2) as { object: Message };
+  socket.say(
+    { ...welcome, gone: ['Rock'] },
+    spawned(1, { scene: 'Near', vars: { color: 'red' } }),
+    { t: 'spawn', object: { ...own, isNew: true } },
+    { t: 'ready' },
+  );
+  await joined;
+  expect(heard.splice(0)).toEqual(['spawn Near', 'spawn Player', 'far Tree']);
+  const [near, tree, rock] = ['Near', 'Tree', 'Rock'].map((name) => game.find(name));
+  expect([near, tree, rock].map((entity) => entity!.enabled)).toEqual([true, true, false]);
+  expect([near!.network!.isNew, network.find(7)!.network!.isNew]).toEqual([false, true]);
+
+  // It is still the server's, although that says nothing about it.
+  const { isFar, isSpawned, isRemote, isOwner, hasAuthority } = tree!.network!;
+  expect([isFar, isSpawned, isRemote, isOwner, hasAuthority]).toEqual([
+    ...[true, false, true, false, false],
+  ]);
+  tick(1);
+  expect(tree!.getPosition().y).toBe(0);
+  const sent = socket.sent.length;
+  expect(tree!.network!.call('push', null, 'all')).toBe(false);
+  expect(tree!.network!.call('push')).toBe(false);
+  expect(socket.sent.length).toBe(sent);
+
+  // What was near stays as it was, unless it is a prefab.
+  const player = network.find(7)!;
+  socket.say({ t: 'far', id: 1 }, { t: 'far', id: 7 });
+  expect(heard.splice(0)).toEqual(['far Near', 'far Player']);
+  expect(player.network!.isFar).toBe(true);
+  expect([network.find(1), network.find(7), app.root.findByName('Player')]).toEqual([
+    ...[null, null, null],
+  ]);
+  expect([near!.enabled, near!.network!.vars]).toEqual([true, { color: 'red' }]);
+  expect(near!.getPosition().x).toBe(0);
+  socket.say(spawned(1, { scene: 'Near', position: [9, 0, 0], vars: { color: 'blue' } }));
+  expect(heard.splice(0)).toEqual(['spawn Near']);
+  expect([near!.network!.isFar, near!.getPosition().x]).toEqual([false, 9]);
+  expect(near!.network!.vars).toEqual({ color: 'blue' });
+
+  // It is destroyed while it is far away. This game never knew its number.
+  socket.say({ t: 'despawn', id: 2, scene: 'Tree' });
+  expect(heard.splice(0)).toEqual(['despawn Tree']);
+  expect([tree!.enabled, tree!.network!.isFar]).toEqual([false, false]);
+
+  // Without the server, all of it is there again, and simulated here.
+  socket.say({ t: 'far', id: 1 });
+  network.disconnect();
+  for (const entity of [near, tree, rock]) {
+    expect([entity!.enabled, entity!.network!.isFar]).toEqual([true, false]);
+    expect(entity!.network!.hasAuthority).toBe(true);
+    expect(bodyOf(entity!).remote).toBe(false);
+  }
+});
+
 it('spawns objects of a scene that loads after joining', async () => {
   await join(spawned(3, { scene: 'Crate', position: [0, 2, 0] }));
   const gone = object('Gone', { type: 'network-object' });

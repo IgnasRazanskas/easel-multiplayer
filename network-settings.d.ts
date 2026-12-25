@@ -8,6 +8,8 @@ export type NetworkSettings = {
   syncPosition: boolean;
   syncRotation: boolean;
   syncScale: boolean;
+  /** Up to how many metres players hear of it. 0 for `viewDistance` in `server.json`, -1 for everywhere. */
+  viewDistance: number;
 };
 
 export function networkSettings(data?: object): NetworkSettings;

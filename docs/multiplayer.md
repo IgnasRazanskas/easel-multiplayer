@@ -81,6 +81,7 @@ Its type has no name of a package in front, unlike the components of other packa
 | Sync Position (`syncPosition`)  | `true`     | Whether its position is sent                                                                                                                                                                                                                                                    |
 | Sync Rotation (`syncRotation`)  | `true`     | Whether its rotation is sent                                                                                                                                                                                                                                                    |
 | Sync Scale (`syncScale`)        | `false`    | Whether its scale is sent. Colliders keep the size they had at first                                                                                                                                                                                                            |
+| View Distance (`viewDistance`)  | `0`        | Up to how many metres from it players hear of it, if the game only sends [what is near](#only-what-is-near). `0` is the distance of the game, and `-1` everywhere                                                                                                               |
 
 `"enabled": false` leaves the component out of the game.
 
@@ -145,7 +146,9 @@ export class Player extends Script {
 | ------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `isOwner`                      | Whether the object belongs to this player. Also true offline, unless [rules](scripts.md#playing-alone) decide who owns what. Use it for input and cameras |
 | `hasAuthority`                 | Whether this game moves it and sets its variables: offline, or its owner with authority **Owner**                                                         |
-| `isSpawned`                    | Whether the server knows it                                                                                                                               |
+| `isFar`                        | Whether it is [too far away](#only-what-is-near) from this player to hear of it                                                                           |
+| `isNew`                        | Whether it was created just now. False if it was there before: when this player joined, or came near it. For effects such as a flash                      |
+| `isSpawned`                    | Whether the server knows it, and tells this game about it                                                                                                 |
 | `id`, `owner`                  | The number of the object, and the id of the player it belongs to. 0 for none                                                                              |
 | `vars`                         | Its variables, by name. Only read them                                                                                                                    |
 | `set(name, value)`             | Sets a variable, or several with `set({ health: 90, armor: 5 })`. Needs `hasAuthority`                                                                    |
@@ -158,15 +161,16 @@ export class Player extends Script {
 
 Its events are listened to with `entity.network.on(name, callback)`:
 
-| Event        | Arguments        | When                                                                 |
-| ------------ | ---------------- | -------------------------------------------------------------------- |
-| `var:<name>` | value, old value | That variable changed                                                |
-| `vars`       | list of names    | One or more variables changed                                        |
-| `rpc:<name>` | args, from       | Someone called it. `from` is the id of the player, 0 for the server  |
-| `owner`      | new id, old id   | It belongs to another player now                                     |
-| `spawn`      | —                | The server spawned it. For prefabs before `initialize`, so use that  |
-| `despawn`    | —                | It is about to go away, or the game disconnected                     |
-| `corrected`  | metres           | The server put a [predicted](prediction.md) character somewhere else |
+| Event        | Arguments        | When                                                                                                               |
+| ------------ | ---------------- | ------------------------------------------------------------------------------------------------------------------ |
+| `var:<name>` | value, old value | That variable changed                                                                                              |
+| `vars`       | list of names    | One or more variables changed                                                                                      |
+| `rpc:<name>` | args, from       | Someone called it. `from` is the id of the player, 0 for the server                                                |
+| `owner`      | new id, old id   | It belongs to another player now                                                                                   |
+| `spawn`      | —                | The server or a [rule](scripts.md) created it, or it came near again. For prefabs before `initialize`, so use that |
+| `far`        | —                | It is [too far away](#only-what-is-near) now. It is still in the game                                              |
+| `despawn`    | —                | It is about to go away, because it is destroyed, or the game disconnected                                          |
+| `corrected`  | metres           | The server put a [predicted](prediction.md) character somewhere else                                               |
 
 ### Variables
 
@@ -248,7 +252,7 @@ try {
 | `scene`                     | The scene that the server runs                                                                                                                |
 
 Events of `app.network`: `connected`, `disconnected` (reason), `playerjoin` and `playerleave` (player),
-`spawn` and `despawn` (entity), and `rpc:<name>` (args, from) for calls of the server to all games.
+`spawn`, `far` and `despawn` (entity), and `rpc:<name>` (args, from) for calls of the server to all games.
 
 An address without `ws://` in front gets it. Without an address, `connect()` uses
 `VITE_EASEL_SERVER` from a `.env` file of the project, or port 7777 of the computer that served the
@@ -335,20 +339,21 @@ computer. Phones that test the game and finished builds do not show it.
 }
 ```
 
-| Field          | Default                    | Meaning                                                                                                                  |
-| -------------- | -------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
-| `public`       | `"../public"`              | Folder with scenes and prefabs, relative to `server.json`. A finished build works too                                    |
-| `scripts`      | `"scripts.js"`             | What Easel made of the [scripts with rules](scripts.md), relative to `server.json`. Without that file, nothing runs them |
-| `scene`        | `"scenes/Main.scene.json"` | The scene to run, below that folder                                                                                      |
-| `playerPrefab` | `null`                     | What every player gets when they join, below that folder. `null` for nothing                                             |
-| `listen`       | `"0.0.0.0:7777"`           | Address and port. `127.0.0.1:7777` only lets this computer in                                                            |
-| `maxPlayers`   | `16`                       | Further players are told "The game is full."                                                                             |
-| `lateInputs`   | `0.3`                      | Seconds that the server takes [late inputs](prediction.md#late-and-lost-inputs) of predicted characters, from 0 to 1     |
-| `playAlone`    | `true`                     | Whether a build of the game can be played [without a server](scripts.md#a-game-without-single-player)                    |
-| `packages`     | `{}`                       | Folders of packages by their names, relative to `server.json`, like `--package`: `{ "inventory": "../../inventory" }`    |
-| `sendRate`     | `20`                       | How often changes are sent, in times per second, up to 60                                                                |
-| `precision`    | `0.0005`                   | How exactly positions are sent, in metres. See [tiny and huge worlds](#tiny-and-huge-worlds)                             |
-| `steamApp`     | `480`                      | The number of the game on [Steam](#steam). 480 is for tests                                                              |
+| Field          | Default                    | Meaning                                                                                                                    |
+| -------------- | -------------------------- | -------------------------------------------------------------------------------------------------------------------------- |
+| `public`       | `"../public"`              | Folder with scenes and prefabs, relative to `server.json`. A finished build works too                                      |
+| `scripts`      | `"scripts.js"`             | What Easel made of the [scripts with rules](scripts.md), relative to `server.json`. Without that file, nothing runs them   |
+| `scene`        | `"scenes/Main.scene.json"` | The scene to run, below that folder                                                                                        |
+| `playerPrefab` | `null`                     | What every player gets when they join, below that folder. `null` for nothing                                               |
+| `listen`       | `"0.0.0.0:7777"`           | Address and port. `127.0.0.1:7777` only lets this computer in                                                              |
+| `maxPlayers`   | `16`                       | Further players are told "The game is full."                                                                               |
+| `lateInputs`   | `0.3`                      | Seconds that the server takes [late inputs](prediction.md#late-and-lost-inputs) of predicted characters, from 0 to 1       |
+| `playAlone`    | `true`                     | Whether a build of the game can be played [without a server](scripts.md#a-game-without-single-player)                      |
+| `packages`     | `{}`                       | Folders of packages by their names, relative to `server.json`, like `--package`: `{ "inventory": "../../inventory" }`      |
+| `sendRate`     | `20`                       | How often changes are sent, in times per second, up to 60                                                                  |
+| `precision`    | `0.0005`                   | How exactly positions are sent, in metres. See [tiny and huge worlds](#tiny-and-huge-worlds)                               |
+| `viewDistance` | `0`                        | Players only hear of objects up to this many metres from them. `0` is for all. See [only what is near](#only-what-is-near) |
+| `steamApp`     | `480`                      | The number of the game on [Steam](#steam). 480 is for tests                                                                |
 
 Other fields are an error. `server.json` is looked for in the current folder, then next to the program.
 
@@ -361,6 +366,56 @@ of any size: places further than 500 m from the middle only take a little more d
 - **Huge things**, such as spaceships of 100 m that nobody sees from close up: `"precision": 0.01`, which takes less data.
 
 The server takes the next smaller power of two, so `0.0005` is 1/2048. Only what is sent is rounded: rules and physics go on with the exact numbers.
+
+### Only what is near
+
+Every player gets every networked object, wherever it is. For a big world with many objects or players, set a distance in `server.json`, in metres:
+
+```json
+{
+  "scene": "scenes/Main.scene.json",
+  "playerPrefab": "prefabs/Player.prefab.json",
+  "viewDistance": 150
+}
+```
+
+Each game then only gets what is near its player: spawns, movement, variables and calls. In the [test below](#how-much-it-can-do), that was 5 kB a
+second in place of 67. Rules and physics on the server still have everything, and scripts need no change to run. Alone, nothing is far away.
+
+- **From where**: the first object that belongs to the player, one of the `playerPrefab` before others. If a player has none anymore, it is where the last one
+  was. Before the first one, only what is known everywhere is near. Rules can say another place, such as for a spectator or a camera from above:
+  [`network.setView(player, entity)`](scripts.md#what-rules-can-use), or [`set_view`](rust-server.md) in Rust.
+- **How far**: the straight line to the middle of the object. **View Distance** of its [Network Object](#network-object) can be another one: `400` for a tower, and
+  `-1` for what everyone always has to know, such as an object with the score or the time of day. Give big things that players walk on, such as a ship, more
+  than half their length on top.
+- Players always know **what belongs to them**, however far away it is.
+- What came near is only far away again at 1.15 times the distance, so that it does not come and go at the edge. Players look around four times a second, and at
+  once if they jump further. So something fast can be up to a quarter of a second late, and something new is there at once.
+
+What is far away is not gone, and scripts can tell the difference:
+
+|                                 | Prefab                                                                                | Object of the scene                                          |
+| ------------------------------- | ------------------------------------------------------------------------------------- | ------------------------------------------------------------ |
+| Too far away                    | Event `far`, and its entity is destroyed. `isFar` is true in `destroy` of its scripts | Event `far`. It stays as it was seen last, and does not move |
+| Near again                      | A new entity, with `isNew` false. Event `spawn`                                       | It is as it is now. Event `spawn`                            |
+| Destroyed while it was near     | Event `despawn`, and its entity is destroyed                                          | Event `despawn`, and it is hidden                            |
+| Destroyed while it was far away | Nothing: the game has nothing of it                                                   | Event `despawn`, and it is hidden                            |
+
+```js
+initialize() {
+  const { network } = this.entity;
+  if (network.isNew) this.flash(); // not for each crate that comes near
+  network.on('despawn', () => this.explode()); // and not if it is only far away
+}
+```
+
+- While something is far away, its variables and [synced fields](scripts.md#synced-fields) do not change. Games get the newest values when it is near again.
+- Calls to games about it, such as a function with `@all`, are lost for those who are far away. Calls of a game about something far away do nothing and say so
+  in the console.
+- An entity in a synced field or argument is null in games that it is far away from. The field has it again once it is near.
+- What all have to know for a map or a list, such as where each player is, belongs into a synced field of an object with the view distance `-1`.
+
+It saves data, and does not hide anything from someone who changes their game: rules decide for every call whether the player is close enough.
 
 ### On the command line
 
@@ -511,10 +566,10 @@ a game that already runs.
 
 ### How much it can do
 
-Every player gets every networked object, wherever it is. These numbers are from one test on a fast desktop processor, with 50 bots
-and about 4,000 networked objects on a flat map, most of them at rest:
+These numbers are from one test on a fast desktop processor, with 50 bots and about 4,000 networked objects on a flat map, most of them at rest:
 
-- Each player gets about **70 kB a second**, most of it for the 250 characters that never stop. A player who joins gets about 160 kB at once: everything that is there, compressed. The server packs
+- With `"viewDistance": 100`, each player gets about **5 kB a second**, and 8 kB when they join. They know about 170 objects at a time.
+- Without it, every player gets every object, wherever it is. Each gets about **70 kB a second**, most of it for the 250 characters that never stop. A player who joins gets about 160 kB at once: everything that is there, compressed. The server packs
   that on the side, so nobody else notices, also if all 50 join in the same moment.
 - The server needs about a third of its time, and no tick takes longer than it may. Objects at rest take turns to be sent again, in case a
   packet got lost: after about a second, and then twice as long each time, up to 16 seconds.
@@ -528,7 +583,7 @@ same: scenery needs none, and a Collider without one is an obstacle on the serve
 - Calls are not checked against where things were when a player saw them.
 - Only characters, lifts and doors can be [predicted](prediction.md#what-is-not-possible-yet).
 - A server runs one scene. It cannot change scenes, except by starting another server.
-- Every player gets everything, also what is far away or hidden from them.
+- Hiding an object from a certain player. Only the [distance](#only-what-is-near) decides what a game hears of.
 - Clients cannot spawn objects. Call a rule, which decides.
 - A finished server for macOS or ARM processors.
 - Networked objects cannot be children of others in spawned prefabs, and a parent of a networked

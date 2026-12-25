@@ -9,6 +9,7 @@ use crate::page::code_of;
 use crate::physics::{Body, BodyParts, Physics, Touch, STEP};
 use crate::predicted::Predicted;
 use crate::scene::{BodyType, NetworkObject, Pose};
+use crate::views::{Thing, View, Views};
 use easel_net::math::{
     add, inverse, is_finite, normalize_rotation, rotate, sub, turn, Quat, Vec3, NO_ROTATION,
 };
@@ -97,6 +98,26 @@ pub enum Audience {
     All,
     Except(PlayerId),
     One(PlayerId),
+}
+
+impl Audience {
+    pub fn has(self, player: PlayerId) -> bool {
+        match self {
+            Self::All => true,
+            Self::Except(other) => player != other,
+            Self::One(other) => player == other,
+        }
+    }
+}
+
+/// What a player gets of a message for them.
+#[derive(Debug)]
+pub enum Hears {
+    Everything,
+    /// It is about something that is too far away for them.
+    Nothing,
+    /// In its place, what it is about, which they did not know.
+    Of(ServerMessage),
 }
 
 /// What game code hears about once the code that caused it is done.
@@ -209,6 +230,10 @@ pub struct World {
     precision: Precision,
     objects: BTreeMap<ObjectId, Object>,
     players: BTreeMap<PlayerId, PlayerInfo>,
+    /// Only there with a view distance.
+    views: Option<Views>,
+    /// The ids of the objects of the scene that are not in the game anymore.
+    gone: Vec<String>,
     spawn_points: Vec<Place>,
     next_spawn_point: usize,
     last_id: ObjectId,
@@ -240,6 +265,8 @@ impl World {
             precision: Precision::of(config.precision),
             objects: BTreeMap::new(),
             players: BTreeMap::new(),
+            views: Views::new(config.view_distance),
+            gone: Vec::new(),
             spawn_points: Vec::new(),
             next_spawn_point: 0,
             last_id: 0,
@@ -294,6 +321,14 @@ impl World {
     /// Ends the connection of a player, whose game shows the reason.
     pub fn kick(&mut self, player: PlayerId, reason: impl Into<String>) {
         self.kicks.push((player, reason.into()));
+    }
+
+    /// Says where a player looks from, which decides what is near them. It only matters with a
+    /// `viewDistance` in `server.json`.
+    pub fn set_view(&mut self, player: PlayerId, view: View) {
+        if let Some(views) = &mut self.views {
+            views.set(player, view);
+        }
     }
 
     // --- Objects ---------------------------------------------------------------------------------
@@ -366,8 +401,13 @@ impl World {
         if let Some(map) = &mut self.map {
             map.remove(id);
         }
+        let scene = match object.source {
+            Source::Scene(id) => Some(id),
+            Source::Prefab(_) => None,
+        };
+        self.gone.extend(scene.clone());
         self.outbox
-            .push((Audience::All, ServerMessage::Despawn { id }));
+            .push((Audience::All, ServerMessage::Despawn { id, scene }));
         let last = Pose {
             scale: object.scale,
             ..object.pose
@@ -835,6 +875,7 @@ impl World {
             }
         }
         self.add_to_map(&spawned);
+        self.unannounced.extend(&spawned);
         for &id in &spawned {
             if let Some(object) = self.spawn_data(id) {
                 self.outbox
@@ -842,7 +883,6 @@ impl World {
             }
             self.events.push_back(Event::Spawned(id));
         }
-        self.unannounced.extend(&spawned);
         spawned.first().copied().unwrap_or(0)
     }
 
@@ -920,6 +960,7 @@ impl World {
             rotation,
             scale: object.scale,
             vars: object.vars.clone(),
+            is_new: self.unannounced.contains(&id),
             predicted: matches!(object.drive, Some(Drive::Character(_)))
                 .then(|| code_of(&self.kinds, self.map.as_ref())),
         })
@@ -938,6 +979,9 @@ impl World {
                 player: player.clone(),
             },
         ));
+        if let Some(views) = &mut self.views {
+            views.add(player.id);
+        }
         self.players.insert(player.id, player);
     }
 
@@ -951,6 +995,9 @@ impl World {
             }
         }
         self.players.remove(&player);
+        if let Some(views) = &mut self.views {
+            views.remove(player);
+        }
         self.outbox
             .push((Audience::All, ServerMessage::Leave { player }));
     }
@@ -1021,6 +1068,89 @@ impl World {
             }
             _ => false,
         }
+    }
+
+    // --- What players hear of ----------------------------------------------------------------------
+
+    pub(crate) fn has_views(&self) -> bool {
+        self.views.is_some()
+    }
+
+    /// Which objects of the scene are gone, if a game could also think that they are only far away.
+    pub(crate) fn gone(&self) -> Option<Vec<String>> {
+        self.has_views().then(|| self.gone.clone())
+    }
+
+    fn thing(&self, id: ObjectId) -> Option<Thing> {
+        self.objects.get(&id).map(|object| self.thing_of(id, object))
+    }
+
+    fn thing_of(&self, id: ObjectId, object: &Object) -> Thing {
+        Thing {
+            id,
+            position: object.pose.position,
+            owner: object.owner,
+            is_player: matches!(&object.source, Source::Prefab(path) if Some(path) == self.player_prefab.as_ref()),
+            distance: object.settings.view_distance,
+        }
+    }
+
+    /// Whether a player hears of an object now.
+    pub(crate) fn knows(&self, player: PlayerId, id: ObjectId) -> bool {
+        let views = self.views.as_ref();
+        views.map_or(true, |views| views.knows(player, id))
+    }
+
+    /// What a player gets of a message. Ask once for each message, in the order in which they are sent, as it
+    /// remembers what the player knows from it.
+    pub(crate) fn hears(&mut self, player: PlayerId, message: &ServerMessage) -> Hears {
+        let Some(id) = said_about(message).filter(|&id| id != 0 && self.has_views()) else {
+            return Hears::Everything;
+        };
+        let thing = self.thing(id);
+        let Some(views) = &mut self.views else {
+            return Hears::Everything;
+        };
+        let is_for_them = match message {
+            // At once, or calls that follow would be lost.
+            ServerMessage::Spawn { .. } => {
+                thing.is_some_and(|thing| views.sees(player, &thing)) && views.learn(player, id)
+            }
+            // Their games have what is in the scene, also far away.
+            ServerMessage::Despawn { scene, .. } => views.forget(player, id) || scene.is_some(),
+            ServerMessage::Owner { owner, .. }
+                if *owner == player && thing.is_some() && views.learn(player, id) =>
+            {
+                let data = self.spawn_data(id);
+                return data.map_or(Hears::Nothing, |object| Hears::Of(ServerMessage::Spawn { object }));
+            }
+            _ => views.knows(player, id),
+        };
+        if is_for_them {
+            Hears::Everything
+        } else {
+            Hears::Nothing
+        }
+    }
+
+    /// Tells players what came near them and what is far away now.
+    ///
+    /// * `only` - Just this one, and not those whose turn it is.
+    pub(crate) fn look(&mut self, only: Option<PlayerId>) -> Vec<(PlayerId, Vec<ServerMessage>)> {
+        let Some(mut views) = self.views.take() else {
+            return Vec::new();
+        };
+        let things = self.objects.iter().map(|(&id, object)| self.thing_of(id, object));
+        let things: Vec<Thing> = things.collect();
+        let changes = views.look(self.time(), &things, only);
+        self.views = Some(views);
+        let messages = changes.into_iter().map(|(player, changes)| {
+            let far = changes.far.into_iter().map(|id| ServerMessage::Far { id });
+            let near = changes.near.into_iter().filter_map(|id| self.spawn_data(id));
+            let near = near.map(|object| ServerMessage::Spawn { object });
+            (player, far.chain(near).collect())
+        });
+        messages.collect()
     }
 
     /// Whether a player moves an object and sets its variables.
@@ -1321,7 +1451,8 @@ fn rest_time(id: ObjectId, repeats: u32) -> f64 {
 fn said_about(message: &ServerMessage) -> Option<ObjectId> {
     match message {
         ServerMessage::Spawn { object } => Some(object.id),
-        ServerMessage::Despawn { id }
+        ServerMessage::Despawn { id, .. }
+        | ServerMessage::Far { id }
         | ServerMessage::Owner { id, .. }
         | ServerMessage::Teleport { id, .. }
         | ServerMessage::Vars { id, .. }

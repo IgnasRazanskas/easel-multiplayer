@@ -1,7 +1,7 @@
 //! What scripts can ask of the world. The page of a game that is played alone has the same functions, with the
 //! same numbers and texts: `rules/local.js`. What has several numbers is in a buffer that both sides see.
 
-use easel_net_core::{json, math, Mover, ObjectId, Place, Spawn, Value, World};
+use easel_net_core::{json, math, Mover, ObjectId, Place, Spawn, Value, View, World};
 use std::cell::{Cell, RefCell};
 use std::sync::OnceLock;
 use std::time::Instant;
@@ -106,6 +106,7 @@ ops! {
     "sceneObject" => SceneObject,
     "place" => PlaceOf,
     "kick" => Kick,
+    "setView" => SetView,
     "movementState" => MovementState,
     "setMovementState" => SetMovementState,
     "walk" => Walk,
@@ -263,6 +264,16 @@ pub fn call(op: Op, args: &mut impl Args) -> Answer {
             return place.map_or(Answer::Nothing, |place| describe_place(&place));
         }
         Op::Kick => world.kick(id, args.text(1)),
+        // The player, 'own', 'object' or 'place', the object, and the place.
+        Op::SetView => {
+            let place = vector(3);
+            let view = match args.text(1).as_str() {
+                "object" => View::Object(args.number(2) as ObjectId),
+                "place" => View::Place(place),
+                _ => View::Own,
+            };
+            world.set_view(id, view);
+        }
         Op::MovementState => {
             let state = world.script_state(id, &args.text(1));
             return state.map_or(Answer::Nothing, |state| {

@@ -173,6 +173,13 @@ export class NetworkObject extends EventHandler {
   /** The path of the prefab that it was spawned from. Null for an object of the scene. */
   readonly prefab: string | null;
   readonly isSpawned: boolean;
+  /** Whether it was created just now. False if it was there before this game heard of it. */
+  readonly isNew: boolean;
+  /**
+   * With a `viewDistance`: whether it is too far away from this player to hear of it. An object of the scene
+   * stays as it was seen last, and the entity of a prefab is destroyed.
+   */
+  readonly isFar: boolean;
   /** Whether it belongs to this player. Also true offline. */
   readonly isOwner: boolean;
   /** Whether this game decides where it is and what its variables are. Also true offline. */
@@ -258,6 +265,11 @@ export class Network extends EventHandler {
   broadcast(name: string, args?: unknown): void;
   /** Only for rules: removes a player, whose game shows the reason. */
   kick(player: NetworkPlayer | number, reason?: string): void;
+  /**
+   * Only for rules: where a player looks from, which decides what is near with a `viewDistance` in
+   * `server.json`. An entity is followed. Null: the player's own object, as at the start.
+   */
+  setView(player: NetworkPlayer | number, from: Entity | Vec3 | null): void;
   /** Tests replace this. */
   openSocket(url: string): WebSocket;
   /** This computer's clock, in seconds. Tests replace this. */

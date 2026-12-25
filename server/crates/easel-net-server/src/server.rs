@@ -5,7 +5,7 @@ use easel_net::{
     ClientMessage, Error, Packet, PeerId, PlayerId, PlayerInfo, ServerEvent, ServerMessage,
     ServerTransport, Transform, Value, PROTOCOL_VERSION,
 };
-use easel_net_core::{Audience, Code, Config, Simulation, World, STEP, TICK_RATE};
+use easel_net_core::{Code, Config, Hears, Simulation, World, STEP, TICK_RATE};
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -17,8 +17,10 @@ const MAX_BEHIND: Duration = Duration::from_millis(250);
 /// How long the last messages get when the server ends.
 const CLOSE_TIME: Duration = Duration::from_millis(300);
 const MAX_NAME: usize = 32;
-/// Up to this many objects are packed at once for a player who joins. That takes less than a millisecond.
+/// Up to this many messages are packed at once for a player. That takes less than a millisecond.
 const FEW: usize = 100;
+/// So few hardly get smaller together, and the game can read them at once.
+const SINGLE: usize = 3;
 
 /// A connection: which transport it came over, and its name there.
 type Link = (usize, PeerId);
@@ -26,7 +28,7 @@ type Link = (usize, PeerId);
 struct Connection {
     since: Instant,
     player: Option<PlayerId>,
-    /// Packets for a player who joins, while what was there before them is packed.
+    /// Packets for a player, while many messages that were before them are packed.
     waiting: Option<Vec<Vec<u8>>>,
 }
 
@@ -115,6 +117,7 @@ impl Server {
             self.until_send += 1.0 / self.send_rate as f32;
             self.simulation.send_vars();
             self.flush();
+            self.look();
             self.send_transforms();
             // After them, because a game repeats its steps among the things where they are now.
             for (player, answer) in self.simulation.take_answers() {
@@ -268,30 +271,33 @@ impl Server {
             time: self.world().time(),
             players: self.world().players().cloned().collect(),
             packages: self.simulation.packages(),
+            gone: self.simulation.gone(),
         };
         self.send(link, &encode(&welcome));
-        let messages = self.simulation.spawn_messages();
-        let has_few = messages.len() <= FEW;
-        if has_few {
-            for packet in encode_packed(&messages) {
-                self.send(link, &packet);
-            }
+        let has_views = self.simulation.has_views();
+        let messages = if has_views {
+            // What is near follows from where code puts them.
+            self.simulation.joined(player);
+            self.simulation.send_vars();
+            self.simulation.look_for(player)
         } else {
-            self.packer.pack(link, messages);
-        }
+            self.simulation.spawn_messages()
+        };
+        self.send_all(link, messages);
         if let Some(connection) = self.connections.get_mut(&link) {
             connection.player = Some(player);
-            connection.waiting = (!has_few).then(Vec::new);
         }
         self.links.insert(player, link);
-        self.simulation.joined(player);
-        self.simulation.send_vars();
+        if !has_views {
+            self.simulation.joined(player);
+            self.simulation.send_vars();
+        }
         self.flush();
         self.send(link, &encode(&ServerMessage::Ready));
         Ok(())
     }
 
-    /// Sends those who joined what was there, and what they had to wait with since.
+    /// Sends what was packed on the side, and what had to wait for it since.
     fn send_packed(&mut self) {
         while let Some((link, packets)) = self.packer.take() {
             let connection = self.connections.get_mut(&link); // they may have left
@@ -342,18 +348,48 @@ impl Server {
         send(&mut self.transports, &mut self.connections, link, packet);
     }
 
+    /// Sends messages in few packets. Many are packed on the side, and what follows them waits for that.
+    fn send_all(&mut self, link: Link, messages: Vec<ServerMessage>) {
+        let Some(connection) = self.connections.get_mut(&link) else {
+            return;
+        };
+        if messages.len() > FEW && connection.waiting.is_none() {
+            connection.waiting = Some(Vec::new());
+            return self.packer.pack(link, messages);
+        }
+        let packets = if messages.len() > SINGLE {
+            encode_packed(&messages)
+        } else {
+            messages.iter().map(encode).collect()
+        };
+        for packet in packets {
+            self.send(link, &packet);
+        }
+    }
+
     fn flush(&mut self) {
         for (audience, message) in self.simulation.take_messages() {
             let packet = encode(&message);
-            for (&player, &link) in &self.links {
-                let is_for_them = match audience {
-                    Audience::All => true,
-                    Audience::Except(other) => player != other,
-                    Audience::One(other) => player == other,
+            for (&player, &link) in self.links.iter().filter(|(&player, _)| audience.has(player)) {
+                let own;
+                let packet = match self.simulation.hears(player, &message) {
+                    Hears::Everything => &packet,
+                    Hears::Nothing => continue,
+                    Hears::Of(message) => {
+                        own = encode(&message);
+                        &own
+                    }
                 };
-                if is_for_them {
-                    send(&mut self.transports, &mut self.connections, link, &packet);
-                }
+                send(&mut self.transports, &mut self.connections, link, packet);
+            }
+        }
+    }
+
+    /// Tells players what came near them, and what is far away now.
+    fn look(&mut self) {
+        for (player, messages) in self.simulation.look() {
+            if let Some(&link) = self.links.get(&player) {
+                self.send_all(link, messages);
             }
         }
     }
@@ -361,6 +397,19 @@ impl Server {
     fn send_transforms(&mut self) {
         let time = self.world().time();
         let precision = self.world().precision();
+        if self.simulation.has_views() {
+            let moved = self.simulation.take_transforms();
+            for (&player, &link) in &self.links {
+                let near = moved.iter().filter(|(from, transform)| {
+                    *from != player && self.simulation.knows(player, transform.id)
+                });
+                let near: Vec<Transform> = near.map(|&(_, transform)| transform).collect();
+                for packet in encode_transforms(time, precision, &near) {
+                    send(&mut self.transports, &mut self.connections, link, &packet);
+                }
+            }
+            return;
+        }
         let (own, by_players): (Vec<_>, Vec<_>) = self
             .simulation
             .take_transforms()

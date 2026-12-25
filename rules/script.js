@@ -34,15 +34,17 @@ class GameHalf {
     if (to !== 'server') return own.apply(script, args);
     const packed = args.map((value) => pack(value, idOf));
     if (!this.object.call(`${this.name}.${name}`, packed)) {
-      const why =
-        this.network.state !== 'offline'
-          ? 'the game is not connected yet'
-          : this.network.rules.isLeftOut
-            ? `${LEFT_OUT}. Connect to a server first`
-            : 'the rules do not know this object. Only a rule can spawn it for everyone';
-      console.warn(`“${name}” of ${this.where} did nothing, because ${why}.`);
+      console.warn(`“${name}” of ${this.where} did nothing, because ${this.whyNot}.`);
     }
     return undefined;
+  }
+
+  /** Why the rules cannot be called. */
+  get whyNot() {
+    if (this.object.isFar) return 'it is too far away from this player';
+    if (this.network.state !== 'offline') return 'the game is not connected yet';
+    if (this.network.rules.isLeftOut) return `${LEFT_OUT}. Connect to a server first`;
+    return 'the rules do not know this object. Only a rule can spawn it for everyone';
   }
 
   get where() {
@@ -67,6 +69,7 @@ class GameHalf {
 function idOf(value) {
   if (!(value instanceof Entity)) return undefined;
   if (value.network?.id) return value.network.id;
+  if (value.network?.isFar) return 0; // rules get null, as for what is gone
   throw new Error(`“${value.name}” has no Network Object component, so rules do not know it.`);
 }
 

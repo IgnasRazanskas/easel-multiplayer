@@ -54,6 +54,10 @@ export class Arena extends NetworkScript {
   static scriptTags = [
     tag('said', { synced: '' }),
     tag('begin', { server: '' }, [{ name: 'power', type: 'number' }]),
+    tag('show', { server: '' }, [
+      { name: 'player', type: 'number' },
+      { name: 'what', type: 'Entity | Vec3 | null' },
+    ]),
     tag('heard', { all: '' }, [{ name: 'text' }]),
   ];
   goal: Entity | null = null;
@@ -73,7 +77,10 @@ export class Arena extends NetworkScript {
     entity.on('land', (height: number) => this.said.push('land', height));
   }
 
-  playerJoined({ id, name, data }: NetworkPlayer): void {
+  playerJoined(player: NetworkPlayer): void {
+    const { id, name, data } = player;
+    const { from } = (data ?? {}) as { from?: number[] };
+    if (from) this.app.network.setView(player, new Vec3(from));
     this.said.push('joined', id === 0, name, data);
     setTimeout(() => this.said.push('timer', this.app.network.time > 0), 60);
   }
@@ -90,6 +97,11 @@ export class Arena extends NetworkScript {
     this.said.push(point.name, ball.name, ball.getPosition());
     this.heard('ball');
     this.later(ball).catch(() => undefined);
+  }
+
+  /** @server */
+  show(player: number, what: Entity | Vec3 | null): void {
+    this.app.network.setView(player, what);
   }
 
   async later(ball: Entity): Promise<void> {

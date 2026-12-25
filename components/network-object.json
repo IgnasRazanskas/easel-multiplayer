@@ -23,6 +23,14 @@
     },
     { "name": "syncPosition", "type": "boolean", "default": true },
     { "name": "syncRotation", "type": "boolean", "default": true },
-    { "name": "syncScale", "type": "boolean", "default": false }
+    { "name": "syncScale", "type": "boolean", "default": false },
+    {
+      "name": "viewDistance",
+      "type": "number",
+      "default": 0,
+      "min": -1,
+      "step": 1,
+      "description": "Up to how many metres from it players hear of it. 0: as far as \"viewDistance\" in server/server.json says, which is everywhere without that. -1: everywhere."
+    }
   ]
 }

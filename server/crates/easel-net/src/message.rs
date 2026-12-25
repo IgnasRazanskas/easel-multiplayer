@@ -42,6 +42,7 @@ pub struct PlayerInfo {
 
 /// An object as it is when a game first hears about it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct SpawnData {
     pub id: ObjectId,
     /// Path of the prefab below `public/`, for objects that are not in the scene.
@@ -57,6 +58,9 @@ pub struct SpawnData {
     /// Relative to its parent.
     pub scale: Vec3,
     pub vars: Vars,
+    /// Whether it was created just now, and not only heard of now.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub is_new: bool,
     /// For a character whose player can predict it: which code and map the server moves it with.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub predicted: Option<String>,
@@ -112,6 +116,10 @@ pub enum ServerMessage {
         /// The packages that have code on the server. Only that code sets their variables.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         packages: Vec<String>,
+        /// If the game only hears of what is near its player: the ids of the objects of the scene that are not
+        /// in the game anymore. All others that it does not hear of are far away.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        gone: Option<Vec<String>>,
     },
     /// The game cannot join, or has to leave. The connection closes after it.
     Reject {
@@ -128,7 +136,15 @@ pub enum ServerMessage {
     Spawn {
         object: SpawnData,
     },
+    /// It is not in the game anymore.
     Despawn {
+        id: ObjectId,
+        /// Its id in the scene file, for one of the scene. A game that it is far away from only knows that.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        scene: Option<String>,
+    },
+    /// It is still there, but so far away that the game does not hear of it until it comes near again.
+    Far {
         id: ObjectId,
     },
     Owner {
