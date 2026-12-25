@@ -30,19 +30,27 @@
 mod code;
 mod config;
 mod files;
+mod loader;
+mod map;
 mod mesh;
+pub mod movement;
 mod packages;
 mod physics;
 mod scene;
 mod scope;
 mod simulation;
+mod walk;
 mod world;
 
+pub use easel_net::packet;
 pub use code::{Behaviour, Code, Component, Game, System};
 pub use config::Config;
 pub use easel_net::{
-    json, math, Authority, Error, ObjectId, PlayerId, PlayerInfo, Result, Value, Vars,
+    json, math, Authority, ClientMessage, Error, ObjectId, PlayerId, PlayerInfo, Result,
+    ServerMessage, SpawnData, Value, Vars,
 };
+pub use map::Mover;
+pub use movement::{Movement, Movements, Path, Settings};
 pub use packages::{Package, Packages};
 pub use physics::{RayHit, STEP, TICK_RATE};
 pub use scene::Pose;

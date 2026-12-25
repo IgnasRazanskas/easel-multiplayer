@@ -7,6 +7,8 @@ use serde_json::Map;
 use std::collections::HashMap;
 use std::sync::Arc;
 
+pub(crate) static NULL: Value = Value::Null;
+
 /// Gets what a package adds to the server. Its crate has `pub fn register(package: &mut Package)`.
 #[derive(Clone)]
 pub struct Package {

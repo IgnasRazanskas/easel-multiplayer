@@ -137,6 +137,7 @@ name = "easel-net-core"
 version = "1.0.0"
 dependencies = [
  "easel-net",
+ "libm",
  "rapier3d",
  "serde",
  "serde_json",

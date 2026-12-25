@@ -1,7 +1,8 @@
 use crate::config::Config;
 use easel_net::Result;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 
 /// What the assets of linked packages start with, as in `__packages/tween/assets/Slide.prefab.json`.
 const PACKAGES: &str = "__packages";
@@ -12,17 +13,56 @@ pub struct Files {
     public: PathBuf,
     /// The folders of packages by their names. A finished build has their assets in its own folder.
     packages: BTreeMap<String, PathBuf>,
+    /// Instead of those on a disk, for a game in a page.
+    given: Option<Arc<Mutex<Given>>>,
+}
+
+#[derive(Debug, Default)]
+struct Given {
+    files: BTreeMap<String, Vec<u8>>,
+    missing: BTreeSet<String>,
 }
 
 impl Files {
+    /// Only has the files that it is given with [`Files::add`].
+    pub fn given() -> Self {
+        Self {
+            public: PathBuf::new(),
+            packages: BTreeMap::new(),
+            given: Some(Arc::default()),
+        }
+    }
+
+    /// Without any contents if there is no such file.
+    pub fn add(&mut self, path: &str, bytes: Vec<u8>) {
+        if let Some(mut given) = self.given.as_ref().and_then(|given| given.lock().ok()) {
+            given.missing.remove(path);
+            given.files.insert(path.to_string(), bytes);
+        }
+    }
+
+    /// Those that were read, but not given yet.
+    pub fn missing(&self) -> Vec<String> {
+        let given = self.given.as_ref().and_then(|given| given.lock().ok());
+        given.map_or_else(Vec::new, |given| given.missing.iter().cloned().collect())
+    }
+
     pub fn new(config: &Config) -> Self {
         Self {
             public: config.public.clone(),
             packages: config.packages.clone(),
+            given: None,
         }
     }
 
     pub fn read(&self, path: &str) -> Result<Vec<u8>> {
+        if let Some(mut given) = self.given.as_ref().and_then(|given| given.lock().ok()) {
+            if let Some(bytes) = given.files.get(path) {
+                return Ok(bytes.clone());
+            }
+            given.missing.insert(path.to_string());
+            return Err(format!("{path} is not loaded yet").into());
+        }
         let file = self.locate(path)?;
         std::fs::read(&file).map_err(|error| {
             let missing = missing_package(path, &file);

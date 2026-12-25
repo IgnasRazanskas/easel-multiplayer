@@ -1,5 +1,5 @@
-//! The physics of a scene, built like `physics.js` of the game does it. This is the only file that
-//! knows Rapier, so another version of it can only break things here.
+//! The physics of a scene, built like `physics.js` of the game does it. Only this file and `map.rs` know
+//! Rapier, so another version of it can only break things there.
 
 use crate::mesh::Geometry;
 use crate::scene::{BodyType, Character, Collider, Joint, JointType, Pose, Rigidbody, Shape};
@@ -84,7 +84,7 @@ struct Walker {
     is_grounded: bool,
 }
 
-fn vector(v: Vec3) -> Vector<Real> {
+pub(crate) fn vector(v: Vec3) -> Vector<Real> {
     Vector::new(v[0], v[1], v[2])
 }
 
@@ -92,20 +92,20 @@ fn point(v: Vec3) -> Point<Real> {
     Point::new(v[0], v[1], v[2])
 }
 
-fn array(v: &Vector<Real>) -> Vec3 {
+pub(crate) fn array(v: &Vector<Real>) -> Vec3 {
     [v.x, v.y, v.z]
 }
 
-fn rotation(q: Quat) -> UnitQuaternion<Real> {
+pub(crate) fn rotation(q: Quat) -> UnitQuaternion<Real> {
     UnitQuaternion::from_quaternion(Quaternion::new(q[3], q[0], q[1], q[2]))
 }
 
-fn quat(rotation: &UnitQuaternion<Real>) -> Quat {
+pub(crate) fn quat(rotation: &UnitQuaternion<Real>) -> Quat {
     [rotation.i, rotation.j, rotation.k, rotation.w]
 }
 
 /// A direction of length 1. Up for a zero vector.
-fn direction(v: Vec3) -> Unit<Vector<Real>> {
+pub(crate) fn direction(v: Vec3) -> Unit<Vector<Real>> {
     let v = if length(v) > 0.0 { v } else { [0.0, 1.0, 0.0] };
     Unit::new_normalize(vector(v))
 }
@@ -347,6 +347,19 @@ impl Physics {
         }
     }
 
+    /// Pushes a Dynamic body until it goes on with a velocity, with a force in newton for one step.
+    pub fn push(&mut self, body: Body, velocity: Vec3, force: f32) {
+        let Some(rigid) = self.bodies.get_mut(body.0).filter(|rigid| rigid.is_dynamic()) else {
+            return;
+        };
+        let towards = normalize(velocity);
+        let lacking = length(velocity) - dot(array(rigid.linvel()), towards);
+        let impulse = (rigid.mass() * lacking).min(force * STEP);
+        if impulse > 0.0 {
+            rigid.apply_impulse(vector(scale(towards, impulse)), true);
+        }
+    }
+
     fn walker(&mut self, body: Body) -> Option<&mut Walker> {
         self.entries.get_mut(&body.0)?.character.as_mut()
     }
@@ -503,26 +516,30 @@ impl Physics {
     }
 }
 
+/// How a character gets around obstacles.
+pub(crate) fn controller_of(settings: &Character) -> KinematicCharacterController {
+    KinematicCharacterController {
+        offset: CharacterLength::Absolute(settings.skin_width),
+        slide: settings.slide,
+        autostep: (settings.step_height > 0.0).then_some(CharacterAutostep {
+            max_height: CharacterLength::Absolute(settings.step_height),
+            min_width: CharacterLength::Absolute(settings.step_width),
+            include_dynamic_bodies: false,
+        }),
+        max_slope_climb_angle: settings.max_slope.to_radians(),
+        min_slope_slide_angle: settings.slide_slope.to_radians(),
+        snap_to_ground: (settings.snap_to_ground > 0.0)
+            .then_some(CharacterLength::Absolute(settings.snap_to_ground)),
+        // Keep floor and wall contacts far enough apart for the next slide cast.
+        normal_nudge_factor: (settings.skin_width * 0.1).min(0.001),
+        ..KinematicCharacterController::default()
+    }
+}
+
 impl Walker {
     fn new(settings: &Character) -> Self {
-        let controller = KinematicCharacterController {
-            offset: CharacterLength::Absolute(settings.skin_width),
-            slide: settings.slide,
-            autostep: (settings.step_height > 0.0).then_some(CharacterAutostep {
-                max_height: CharacterLength::Absolute(settings.step_height),
-                min_width: CharacterLength::Absolute(settings.step_width),
-                include_dynamic_bodies: false,
-            }),
-            max_slope_climb_angle: settings.max_slope.to_radians(),
-            min_slope_slide_angle: settings.slide_slope.to_radians(),
-            snap_to_ground: (settings.snap_to_ground > 0.0)
-                .then_some(CharacterLength::Absolute(settings.snap_to_ground)),
-            // Keep floor and wall contacts far enough apart for the next slide cast.
-            normal_nudge_factor: (settings.skin_width * 0.1).min(0.001),
-            ..KinematicCharacterController::default()
-        };
         Self {
-            controller,
+            controller: controller_of(settings),
             gravity_scale: settings.gravity_scale,
             delta: [0.0; 3],
             vertical_speed: 0.0,
@@ -568,7 +585,7 @@ impl EventHandler for Contacts {
     }
 }
 
-fn build_collider(
+pub(crate) fn build_collider(
     collider: &Collider,
     size: Vec3,
     geometry: Option<&Geometry>,

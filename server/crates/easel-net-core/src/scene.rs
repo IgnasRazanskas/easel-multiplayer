@@ -188,6 +188,8 @@ impl Default for Transform {
 pub struct NetworkObject {
     pub authority: Authority,
     pub behaviour: String,
+    /// How its game predicts it: the name of a [`crate::Movement`] or [`crate::Path`]. Empty if not.
+    pub movement: String,
     pub sync_position: bool,
     pub sync_rotation: bool,
     pub sync_scale: bool,
@@ -198,6 +200,7 @@ impl Default for NetworkObject {
         Self {
             authority: Authority::Server,
             behaviour: String::new(),
+            movement: String::new(),
             sync_position: true,
             sync_rotation: true,
             sync_scale: false,
