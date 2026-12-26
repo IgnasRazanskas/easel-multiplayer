@@ -234,8 +234,13 @@ export class Network extends EventHandler {
   readonly latency: number;
   /** Seconds that other objects are shown late. Null: twice the send interval of the server. */
   interpolation: number | null;
-  /** Address of the companion. Default: `ws://127.0.0.1:7770`. */
+  /** Address of the companion: that in the desktop app of the game, or else `ws://127.0.0.1:7770`. */
   companion: string;
+  /**
+   * The address of a friend whom the player wants to join, if Steam started the game for that. Give it to
+   * {@link connect}, after which it is null, as it is otherwise.
+   */
+  invite: string | null;
   connect(address?: string, options?: JoinOptions): Promise<Network>;
   host(options?: HostOptions): Promise<HostedGame>;
   disconnect(): void;

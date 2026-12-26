@@ -565,8 +565,19 @@ computers with two accounts.
 | `The host could not be reached over Steam.`                       | Check the address, and that the host still hosts. Then try again                         |
 
 While someone hosts, their friends can choose **Join Game** in the friends list of Steam. That starts
-their game with `--connect steam://…` on the command line, which the program around the page has to
-give to `network.connect()`.
+their game with `--connect steam://…` on the command line. In a **Windows app**, `app.network.invite` is that address
+then, and `null` otherwise. The game decides when to join, usually in its menu:
+
+```js
+initialize() {
+  const { network } = this.app;
+  // Null after connect(), so the menu does not join again when the player comes back to it.
+  if (network.invite) void network.connect(network.invite, { name: 'Bob' });
+}
+```
+
+Another program around the page has to give it to `network.connect()` itself. Set the launch options of the game on Steam to
+the `.exe`, without arguments of your own after `steam://…`.
 
 `game-server --relay steam` lets players join a server without a host in the game,
 under the account that is signed in to Steam there. Dedicated servers of the Steam server list,

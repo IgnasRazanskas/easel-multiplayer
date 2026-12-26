@@ -615,6 +615,23 @@ it('joins over a relay without other code, through the companion', () => {
   expect(sockets[0]!.url).toBe('ws://127.0.0.1:7770/join?address=steam%3A%2F%2F76561197960287930');
 });
 
+it('finds its companion and the friend to join in a desktop app', async () => {
+  expect(network.invite).toBeNull();
+  vi.stubGlobal('easelApp', {
+    arguments: ['--windowed', '--connect', 'steam://76561197960287930'],
+    programs: { 'easel-net/hosting': { port: 50123 } },
+  });
+  vi.resetModules();
+  const { Network: InApp } = await import('../index.js');
+  const inApp = new InApp(app, game);
+  inApp.openSocket = network.openSocket;
+  const { invite } = inApp;
+  inApp.connect(invite!).catch(() => undefined);
+  const steam = 'steam%3A%2F%2F76561197960287930';
+  expect(sockets.at(-1)!.url).toBe(`ws://127.0.0.1:50123/join?address=${steam}`);
+  expect(inApp.invite).toBeNull();
+});
+
 it('keeps the calls and variables of packages apart from others', async () => {
   const bag = (): NetworkObjectScope => networkOf('Player').scope('inventory');
   const heard: unknown[] = [];

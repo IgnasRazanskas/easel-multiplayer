@@ -23,6 +23,9 @@ export { NetworkScript };
 const SERVER_PORT = 7777;
 /** The server program running next to the game, which hosts games and joins them over relays. */
 const COMPANION = 'ws://127.0.0.1:7770';
+/** What a desktop app that Easel made tells the game. The program is the step of editor/build-step.ts. */
+const { easelApp } = globalThis;
+const HOSTING = easelApp?.programs['easel-net/hosting'];
 /** Objects at rest are sent this often too, in seconds, in case the last packet got lost. */
 const REFRESH = 1;
 /** How often an object that stopped is sent again, for the same reason. */
@@ -489,7 +492,14 @@ export class Network extends EventHandler {
   latency = 0;
   /** Seconds that other objects are shown late, to move smoothly. Null: twice the send interval. */
   interpolation = null;
-  companion = COMPANION;
+  /** Every desktop app has a companion of its own. */
+  companion = HOSTING ? `ws://127.0.0.1:${HOSTING.port}` : COMPANION;
+  /**
+   * The address of a friend whom the player wants to join, if Steam started the game for that. The game
+   * gives it to {@link connect}, and it is null from then on.
+   * @type {string | null}
+   */
+  invite = inviteIn(easelApp?.arguments ?? []);
   sendInterval = 1 / 20;
   /** How exactly the server wants to know where things are, in metres. */
   precision = PRECISION;
@@ -570,6 +580,8 @@ export class Network extends EventHandler {
    */
   async connect(address = defaultAddress(), options) {
     this.disconnect();
+    // Taken, so that a menu that is shown again later does not join once more.
+    this.invite = null;
     return this.open(address, options);
   }
 
@@ -1054,6 +1066,12 @@ const HANDLERS = {
 function defaultAddress() {
   const host = globalThis.location?.hostname || 'localhost';
   return import.meta.env.VITE_EASEL_SERVER || `ws://${host}:${SERVER_PORT}`;
+}
+
+/** What comes after `--connect`. @param {string[]} args */
+function inviteIn(args) {
+  const at = args.indexOf('--connect');
+  return (at >= 0 && args[at + 1]) || null;
 }
 
 /** Sends the companion a request, and resolves to its answer. */
