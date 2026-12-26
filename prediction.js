@@ -1,8 +1,6 @@
 import { Quat, Vec3 } from 'playcanvas';
 import { MovementCode } from './movement-code.js';
 
-/** Seconds of a step, as on the server. */
-const STEP = 1 / 60;
 /** After a game stood still, the server went on without it. */
 const MAX_DELAY = 0.25;
 /** Smaller corrections in metres are not told. */
@@ -13,8 +11,8 @@ const NOTABLE = 0.001;
  */
 const NOTABLE_AT_FIRST = 0.02;
 
-/** Inputs go out this often. Each packet has all that were not answered yet. */
-const STEPS_PER_PACKET = 2;
+/** Inputs go out this often in a second. Each packet has all that were not answered yet. */
+const PACKET_RATE = 30;
 
 /**
  * Lets a game move the characters of its own player at once, with the same code as the server: see
@@ -46,6 +44,11 @@ export class Prediction {
     this.lastId = 0;
     /** Without a server: what rules changed before the object is predicted. */
     this.states = new WeakMap();
+  }
+
+  /** Seconds of a step, as on the server. */
+  get step() {
+    return 1 / this.network.tickRate;
   }
 
   // --- With a server ---------------------------------------------------------------------------
@@ -105,7 +108,7 @@ export class Prediction {
     const steps = this.advance(passed);
     if (!this.code || steps === 0) return;
     this.steps += steps;
-    if (this.steps < STEPS_PER_PACKET) return;
+    if (this.steps < this.network.tickRate / PACKET_RATE) return;
     this.steps = 0;
     for (const id of this.predicted()) {
       const packet = this.try(() => this.code.inputs(id));
@@ -204,7 +207,7 @@ export class Prediction {
       }
     }
     this.advance(dt, () => {
-      this.clock += STEP;
+      this.clock += this.step;
       for (const [id, { isIn, isPredicted, isPath, source }] of this.items) {
         if (!isIn || isPredicted || isPath) continue;
         const { position, rotation } = source.object.pose();
@@ -213,9 +216,9 @@ export class Prediction {
     });
     if (!this.code) return;
     for (const { id, velocity, force } of this.try(() => this.code.pushes()) ?? []) {
-      push(this.items.get(id)?.source.object.entity.physics, velocity, force);
+      push(this.items.get(id)?.source.object.entity.physics, velocity, force * this.step);
     }
-    const time = this.clock - STEP + this.elapsed;
+    const time = this.clock - this.step + this.elapsed;
     this.showOwn(dt, time);
     for (const [id, { isIn, isPath, source }] of this.items) {
       if (isIn && isPath)
@@ -287,7 +290,8 @@ export class Prediction {
       this.loading ??= loadCode(this.network.movements);
       const code = await this.loading;
       if (turn !== this.turn) return;
-      if (!(await this.ask(code, { t: 'start', scene }))) return;
+      const { tickRate } = this.network;
+      if (!(await this.ask(code, () => code.start(scene, tickRate)))) return;
       this.code = code;
       // Rules began before it was loaded, and doors open by their time.
       this.clock = this.network.rules.time;
@@ -299,12 +303,15 @@ export class Prediction {
     for (const record of this.network.records.values()) void this.add(record.data.id, record);
   }
 
-  /** Asks again until the code has the files it needs. False if nobody wants it anymore. */
+  /**
+   * Asks again until the code has the files it needs. False if nobody wants it anymore.
+   * @param {() => { missing: string[] }} request
+   */
   async ask(code, request) {
     const { turn } = this;
     const given = new Set();
     for (;;) {
-      const { missing } = code.ask(request);
+      const { missing } = request();
       if (missing.length === 0) return true;
       if (missing.every((path) => given.has(path))) throw new Error(`Cannot read ${missing}`);
       await Promise.all(missing.map((path) => this.load(code, path)));
@@ -342,7 +349,8 @@ export class Prediction {
     this.items.set(id, item);
     try {
       item.data = source.data ?? this.describe(id, source);
-      if (!(await this.ask(code, { t: 'spawn', object: item.data }))) return;
+      const spawn = () => code.ask({ t: 'spawn', object: item.data });
+      if (!(await this.ask(code, spawn))) return;
       if (this.items.get(id) !== item) {
         if (!this.items.has(id)) code.ask({ t: 'despawn', id });
         return;
@@ -404,10 +412,11 @@ export class Prediction {
 
   /** Takes the steps of the time that passed. Gives how many. */
   advance(passed, beforeStep) {
+    const { step } = this;
     this.elapsed += passed;
     let steps = 0;
     this.try(() => {
-      for (; this.elapsed >= STEP; this.elapsed -= STEP) {
+      for (; this.elapsed >= step; this.elapsed -= step) {
         beforeStep?.();
         for (const id of this.predicted()) {
           const { object } = this.items.get(id).source;
@@ -424,7 +433,7 @@ export class Prediction {
 
   /** Shows the own characters. Gives the time at which they are shown, or null without any. */
   showOwn(dt, time) {
-    const alpha = this.elapsed / STEP;
+    const alpha = this.elapsed / this.step;
     let shownTime = null;
     for (const id of this.predicted()) {
       const { object } = this.items.get(id).source;
@@ -471,8 +480,11 @@ const rotation = new Quat();
 
 const hasMovement = ({ movement, authority }) => movement !== '' && authority === 'server';
 
-/** As the server does it: up to the velocity that it would go on with, with no more than a force. */
-function push(physics, velocity, force) {
+/**
+ * As the server does it: up to the velocity that it would go on with, with no more than a force.
+ * @param most - The impulse of that force in a step, in newton seconds.
+ */
+function push(physics, velocity, most) {
   const body = physics?.body;
   if (!body?.isDynamic()) return;
   const speed = Math.hypot(...velocity);
@@ -480,7 +492,7 @@ function push(physics, velocity, force) {
   const [x, y, z] = velocity.map((value) => value / speed);
   const own = body.linvel();
   const lacking = speed - (own.x * x + own.y * y + own.z * z);
-  const impulse = Math.min(body.mass() * lacking, force * STEP);
+  const impulse = Math.min(body.mass() * lacking, most);
   if (impulse > 0) physics.applyImpulse({ x: x * impulse, y: y * impulse, z: z * impulse });
 }
 

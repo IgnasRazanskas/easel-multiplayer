@@ -116,18 +116,26 @@ const answerPing = (): void => {
 };
 
 /** What the server says about its code and map. */
-async function codeOfServer(): Promise<string> {
+async function codeOfServer(tickRate = 60): Promise<string> {
   const code = await MovementCode.compile(wasm);
   code.addFile(SCENE, new TextEncoder().encode(files.get(SCENE) as string));
-  code.ask({ t: 'start', scene: SCENE });
+  code.start(SCENE, tickRate);
   return code.ask({ t: 'code' })['code'] as string;
 }
 
-async function join(predicted: string | undefined): Promise<NetworkObject> {
+async function join(predicted: string | undefined, tickRate = 60): Promise<NetworkObject> {
   game.addScene(objects, undefined, SCENE);
   const joined = network.connect('ws://test');
   socket.onopen();
-  const about = { player: 1, sendRate: 20, precision: 0.0005, scene: SCENE, turn: 1, time: 100 };
+  const about = {
+    player: 1,
+    tickRate,
+    sendRate: 20,
+    precision: 0.0005,
+    scene: SCENE,
+    turn: 1,
+    time: 100,
+  };
   say({ t: 'welcome', ...about, players: [] });
   await until(() => sent.some(({ t }) => t === 'entered'));
   const place = { position: [0, 1, 0], rotation: [0, 0, 0, 1], scale: [1, 1, 1] };
@@ -139,34 +147,37 @@ async function join(predicted: string | undefined): Promise<NetworkObject> {
   return network.find(7)!.network!;
 }
 
-it.runIf(canBuild)('moves an own character at once, and tells the server how', async () => {
-  const own = await join(await codeOfServer());
-  run(0.5);
-  await vi.waitFor(() => expect(own.isPredicted).toBe(false));
-  answerPing(); // it has to know when an input arrives
-  await until(() => own.isPredicted);
-  run(0.5);
-  expect(own.isGrounded).toBe(true);
-  expect(bodyOf(own.entity).remote).toBe(true);
+it.runIf(canBuild).each([60, 30])(
+  'moves an own character at once, and tells the server how, at %i',
+  async (rate) => {
+    const own = await join(await codeOfServer(rate), rate);
+    run(0.5);
+    await vi.waitFor(() => expect(own.isPredicted).toBe(false));
+    answerPing(); // it has to know when an input arrives
+    await until(() => own.isPredicted);
+    run(0.5);
+    expect(own.isGrounded).toBe(true);
+    expect(bodyOf(own.entity).remote).toBe(true);
 
-  inputs = 0;
-  own.sendInput({ x: 1 });
-  run(1);
-  expect(own.entity.getPosition().x).toBeCloseTo(5, 0);
-  expect(inputs).toBeGreaterThan(25);
-  expect(sent.some(({ t }) => t === 'input')).toBe(false);
-  // Where the server says that it was does not hold it back.
-  for (const data of encodeTransforms(clock - 900, [{ id: 7, position: [0, 1, 0] }]))
-    socket.onmessage({ data });
-  frame();
-  expect(own.entity.getPosition().x).toBeGreaterThan(4);
+    inputs = 0;
+    own.sendInput({ x: 1 });
+    run(1);
+    expect(own.entity.getPosition().x).toBeCloseTo(5, 0);
+    expect(inputs).toBeGreaterThan(25);
+    expect(sent.some(({ t }) => t === 'input')).toBe(false);
+    // Where the server says that it was does not hold it back.
+    for (const data of encodeTransforms(clock - 900, [{ id: 7, position: [0, 1, 0] }]))
+      socket.onmessage({ data });
+    frame();
+    expect(own.entity.getPosition().x).toBeGreaterThan(4);
 
-  // It belongs to someone else now, and is where the server says.
-  say({ t: 'owner', id: 7, owner: 2 });
-  frame();
-  expect(own.isPredicted).toBe(false);
-  expect(errors).not.toHaveBeenCalled();
-});
+    // It belongs to someone else now, and is where the server says.
+    say({ t: 'owner', id: 7, owner: 2 });
+    frame();
+    expect(own.isPredicted).toBe(false);
+    expect(errors).not.toHaveBeenCalled();
+  },
+);
 
 it.runIf(canBuild)(
   'tells what was corrected, but not that it began at a rounded place',
@@ -210,6 +221,50 @@ it.runIf(canBuild)('counts a key that was pressed for less than a step', async (
   let highest = 0;
   run(0.5, () => (highest = Math.max(highest, own.entity.getPosition().y)));
   expect(highest).toBeGreaterThan(2);
+});
+
+it.runIf(canBuild)('draws a character between its steps, in every frame', async () => {
+  const own = await join(await codeOfServer(30), 30);
+  answerPing();
+  await until(() => own.isPredicted);
+  own.sendInput({ x: 1 });
+  run(0.5);
+  // Of a screen with 144 pictures a second, which is almost five for each step.
+  const ways: number[] = [];
+  for (let i = 0; i < 100; i++) {
+    const before = own.entity.getPosition().x;
+    clock += 1 / 144;
+    app.fire('update', 1 / 144);
+    ways.push(own.entity.getPosition().x - before);
+  }
+  // One that only moves with its steps would stand still, and then jump by 167 mm.
+  expect(Math.min(...ways)).toBeCloseTo(5 / 144, 2);
+  expect(Math.max(...ways)).toBeCloseTo(5 / 144, 2);
+});
+
+it.runIf(canBuild)('never predicts with other steps than the server', async () => {
+  // The code for 60 steps, in a server that takes 30.
+  const own = await join(await codeOfServer(60), 30);
+  answerPing();
+  await until(() => warnings.mock.calls.length > 0);
+  expect(own.isPredicted).toBe(false);
+  expect(warnings.mock.calls[0]![0]).toMatch(/built from different code or scenes/);
+});
+
+it.runIf(canBuild)('says so if its WebAssembly only knows 60 steps', async () => {
+  const code = await codeOfServer(30);
+  // As before games could choose.
+  const { ask } = MovementCode.prototype;
+  vi.spyOn(MovementCode.prototype, 'ask').mockImplementation(function (this: MovementCode, about) {
+    const { tickRate: _, ...answer } = ask.call(this, about);
+    return answer;
+  });
+  const own = await join(code, 30);
+  await until(() => errors.mock.calls.length > 0);
+  expect(String(errors.mock.calls[0]![1])).toMatch(
+    /cannot take 30 steps per second.*older version/,
+  );
+  expect(own.isPredicted).toBe(false);
 });
 
 it.runIf(canBuild)('goes on without prediction if the server has other code', async () => {

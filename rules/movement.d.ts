@@ -7,5 +7,6 @@ export class Movements {
   readonly description: string;
   connect(host: object): void;
   ready(name: string, text: string): number;
-  step(number: number, state: Float32Array, input: Float32Array): void;
+  /** @param rate Steps per second. Default: 60. */
+  step(number: number, state: Float32Array, input: Float32Array, rate?: number): void;
 }

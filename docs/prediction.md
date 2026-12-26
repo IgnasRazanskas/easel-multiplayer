@@ -146,7 +146,9 @@ found by itself. An object can have one such script. A rule spawns the character
 `predictedUpdate` often runs again for the same moment, whenever the server and the game disagree. Both have to come to the same result then. Easel sees to it that it only gets
 what is the same on both sides, and says in the console why something is not there:
 
-- **`dt` is always 1/60.** What a step needs of the last one goes into fields with `@predicted`: numbers, `true` or `false`, or a `Vec3`. Changes of
+- **`dt` never changes while a game runs.** It is 1/60, or 1/30 with a [tick rate](multiplayer.md#tick-rate) of 30, on both sides. Multiply every speed with it,
+  and count seconds and not steps, as `wait` does above. A part of the way in each step, such as `lerp(from, to, 0.1)`, is slower with 30 steps: use
+  `1 - Math.exp(-6 * dt)` in place of the `0.1`. What a step needs of the last one goes into fields with `@predicted`: numbers, `true` or `false`, or a `Vec3`. Changes of
   other fields are an error.
 - **Attributes** with numbers, texts and the like can be read. The values are those of the scene or prefab, and not what `spawn` gave in `scripts`.
 - **`input`** has exactly the fields of `static input`, with these types, and numbers are never infinite. Their size is for you to check: a modified game can send anything.

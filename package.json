@@ -15,7 +15,7 @@
   ],
   "types": "index.d.ts",
   "easel": {
-    "api": 3,
+    "api": 4,
     "uses": [
       "programs",
       "files",

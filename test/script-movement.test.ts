@@ -37,13 +37,13 @@ let errors: string[];
 let movements: Movements;
 const state = (): Float32Array => new Float32Array([2, 0, 1, 0, 0]);
 /** Takes one step, and gives the state after it. */
-const step = (does: typeof action, input = [0, 0, 0, 0]): number[] => {
+const step = (does: typeof action, input = [0, 0, 0, 0], rate?: number): number[] => {
   action = does;
   const fields = { strength: { type: 'number', default: 1 }, goal: { type: 'entity' } };
   const about = { name: 'glide', attributes: { strength: 3, goal: 'a' }, fields };
   const number = movements.ready('glide', JSON.stringify(about));
   const after = state();
-  movements.step(number, after, new Float32Array(input));
+  movements.step(number, after, new Float32Array(input), rate);
   return [...after];
 };
 
@@ -89,6 +89,16 @@ it('describes the numbers of a script, and changes them step by step', () => {
     [1, 0, 4, 0],
   );
   expect(after).toEqual([6, 1, 2, 3, 1]);
+  expect(errors).toEqual([]);
+});
+
+it.each([
+  [undefined, 1 / 60],
+  [60, 1 / 60],
+  [30, 1 / 30],
+])('tells scripts how long a step is, with %s in a second', (rate, seconds) => {
+  const [height] = step((own, _mover, _input, dt) => void (own.height = dt), undefined, rate);
+  expect(height).toBe(Math.fround(seconds));
   expect(errors).toEqual([]);
 });
 

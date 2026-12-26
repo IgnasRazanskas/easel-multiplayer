@@ -32,6 +32,8 @@ const REFRESH = 1;
 /** How often an object that stopped is sent again, for the same reason. */
 const REPEATS = 3;
 const INPUT_INTERVAL = 1 / 30;
+/** Steps per second of a game that says nothing else. */
+const TICK_RATE = 60;
 const PING_INTERVAL = 1;
 /** Seconds that the server and the companion get to answer. */
 const TIMEOUT = 10;
@@ -503,6 +505,8 @@ export class Network extends EventHandler {
    */
   invite = inviteIn(easelApp?.arguments ?? []);
   sendInterval = 1 / 20;
+  /** Steps in a second of physics, rules and prediction: those of the server while there is one. */
+  tickRate = TICK_RATE;
   /** How exactly the server wants to know where things are, in metres. */
   precision = PRECISION;
 
@@ -511,6 +515,9 @@ export class Network extends EventHandler {
     super();
     this.app = app;
     this.game = game;
+    /** What the settings of the game say, for when there is no server. */
+    this.ownTickRate = game.settings?.tickRate ?? TICK_RATE;
+    this.tickRate = this.ownTickRate;
     /** What the server spawned, by id, also while its prefab still loads. */
     this.records = new Map();
     /** The objects of the scene that can be spawned, by their id in the scene file. */
@@ -735,6 +742,15 @@ export class Network extends EventHandler {
     return joined;
   }
 
+  /** The game and its server take the same steps, so that they come to the same result. */
+  setTickRate(rate) {
+    const { physics } = this.app;
+    if (physics && physics.tickRate !== rate) physics.tickRate = rate;
+    if (this.tickRate === rate) return;
+    this.tickRate = rate;
+    this.prediction.stop(); // it begins anew with the other steps
+  }
+
   /** Until {@link gotAnswer}. How long the game itself takes to load something does not matter. */
   expectAnswer() {
     const { connection } = this;
@@ -770,6 +786,7 @@ export class Network extends EventHandler {
     this.scene = null;
     this.serverPackages = [];
     this.scenes.leave();
+    this.setTickRate(this.ownTickRate);
     connection?.reject(new Error(reason));
     if (state === 'online') this.fire('disconnected', reason);
     this.rules.start(); // unless that led to another connection
@@ -1100,9 +1117,11 @@ class SpawnRecord {
 
 /** What to do with each message of the server. Newer servers can send others, which are ignored. */
 const HANDLERS = {
-  welcome(network, { player, sendRate, precision, scene, turn, time, players, packages = [] }) {
+  welcome(network, message) {
+    const { player, tickRate, sendRate, precision, scene, turn, time, players } = message;
     network.playerId = player;
-    network.serverPackages = packages;
+    network.serverPackages = message.packages ?? [];
+    network.setTickRate(tickRate);
     network.sendInterval = 1 / sendRate;
     network.precision = precision;
     network.offset = time - network.now();

@@ -11,7 +11,6 @@ const PLAYER = 1;
 /** The scene objects with this tag say where players start, as on a server. */
 const SPAWN_POINT = 'spawn-point';
 const SCRIPT = 'script:';
-const STEP = 1 / 60;
 
 /** An object that rules can see, with what the scene or prefab file says about its scripts. */
 class Item {
@@ -289,7 +288,7 @@ export class LocalRules {
 
   /** The clock of the rules, which goes on between two steps. */
   get clock() {
-    return this.time + this.alpha * STEP;
+    return this.time + this.alpha / this.network.tickRate;
   }
 
   /** Does something with the rules, and then what follows from it. */

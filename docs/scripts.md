@@ -136,7 +136,7 @@ These run as rules, if the script has them. All can be left out:
 | Function                         | When                                                                                                                                                                                                     |
 | -------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `serverStart()`                  | Once, when the object is there. For the objects of the scene, all of them and their scripts are there by then, and nobody has joined yet                                                                 |
-| `serverUpdate(dt)`               | 60 times a second, before each step of physics. `dt` is always 1/60                                                                                                                                      |
+| `serverUpdate(dt)`               | Before each step of physics: 60 times a second, or 30 with that [tick rate](multiplayer.md#tick-rate). `dt` is the seconds of a step, always 1/60 or 1/30                                                |
 | `serverStop()`                   | When the object is destroyed, or the game goes to [another scene](#another-scene). `this.entity` still says where it was                                                                                 |
 | `serverOwnerChanged(owner, old)` | It belongs to another player now. Both are ids, and 0 is nobody                                                                                                                                          |
 | `playerJoined(player)`           | On every script with rules, when the game of a player has the scene: `{ id, name, data }`. That is after they connected, and again in [another scene](#another-scene). Someone who plays alone joins too |
@@ -433,7 +433,7 @@ different:
 - A mark in a script that extends `Script` instead of `NetworkScript` does nothing. The console of the game says so.
 - On a server, a rule that runs for longer than a second is stopped, for example one with an endless loop, and so is one that needs more
   memory than the 256 MB that all rules have. Its script does not run again until the next [scene](#another-scene) starts, and the rest of the game goes on. A step has
-  only 1/60 of a second, so everything slower than a few milliseconds makes the game stutter for everyone.
+  only 1/60 of a second, or 1/30 with that [tick rate](multiplayer.md#tick-rate), so everything slower than a few milliseconds makes the game stutter for everyone.
 - The component of the script and the Network Object belong on the same object. In a prefab that is its root: on a child, the rules do not run, and the
   console says so. Scripts that code adds with `entity.script.create` have no rules.
 - `this.entity` of rules has no `parent`, `children`, `findByName` or `tags`. Name other objects in attributes.

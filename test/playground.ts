@@ -54,6 +54,8 @@ const textOf = ({ objects, ...file }: SceneFile): string => {
 export class Playground {
   /** What the server said since it started. */
   printed = '';
+  /** Of the game, for the next {@link startServer} and {@link createGame}. */
+  tickRate = 60;
   private readonly folder = mkdtempSync(join(tmpdir(), 'easel-net-play-'));
   private readonly apps: Application[] = [];
   private server: ChildProcess | null = null;
@@ -117,13 +119,16 @@ export class Playground {
     this.write('scripts.js', (made as unknown as { output: [{ code: string }] }).output[0].code);
   }
 
-  /** A game of one player, with the scene of the server. */
-  createGame(): Playing {
+  /**
+   * A game of one player, with the scene of the server.
+   * @param tickRate What its own settings say, if that is not the same as on the server.
+   */
+  createGame(tickRate = this.tickRate): Playing {
     // Without a page, as the connections of one do not work in tests.
     const canvas = { getBoundingClientRect: () => ({ width: 1, height: 1 }) } as HTMLCanvasElement;
     const app = new Application(canvas, { graphicsDevice: new NullGraphicsDevice(canvas) });
     this.apps.push(app);
-    const game = new FakeGame(app);
+    const game = new FakeGame(app, { tickRate });
     this.options.prepare(app, game);
     game.addScene(this.options.scene.objects, undefined, 'scenes/Main.scene.json');
     return { app, game, network: app.network };
@@ -155,6 +160,7 @@ export class Playground {
 
   async startServer(...options: string[]): Promise<void> {
     this.printed = '';
+    this.write('public/game-settings.json', JSON.stringify({ tickRate: this.tickRate }));
     const server = spawn(PROGRAM, options, { cwd: this.folder, stdio: ['ignore', 'pipe', 'pipe'] });
     this.server = server;
     for (const output of [server.stdout, server.stderr]) {
@@ -171,6 +177,7 @@ export class Playground {
     for (const app of this.apps.splice(0)) app.destroy();
     if (this.server?.kill()) await once(this.server, 'exit');
     this.server = null;
+    this.tickRate = 60;
   }
 
   /** After all tests. */

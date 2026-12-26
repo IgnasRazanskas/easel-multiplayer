@@ -87,7 +87,10 @@ export class NetworkScript extends Script {
 export interface NetworkScript {
   /** A rule that runs once, when the object is there. At the start of a scene, nobody is in it yet. */
   serverStart?(): void | Promise<void>;
-  /** A rule that runs 60 times a second, before physics. */
+  /**
+   * A rule that runs before each step of physics: 60 times a second, or 30 if the Game Settings say so.
+   * @param dt The seconds of a step, always the same in a game: 1/60 or 1/30.
+   */
   serverUpdate?(dt: number): void;
   /** A rule that runs when the object is destroyed, or when the game goes to another scene. */
   serverStop?(): void;
@@ -101,7 +104,8 @@ export interface NetworkScript {
   /** A rule for when somebody left. Prefabs that they own go away after it. */
   playerLeft?(player: NetworkPlayer): void;
   /**
-   * Moves a character by one step of 1/60 of a second, on the server and at once in the game of its player.
+   * Moves a character by one step, on the server and at once in the game of its player. `dt` is how many seconds
+   * that is, always the same in a game: 1/60, or 1/30 if the Game Settings say so.
    * It often runs again for the same step, so it only depends on the mover, the input, attributes and fields
    * with `@predicted`. The class says what `input` can be: `static input = { x: 0, jump: false }`.
    */
@@ -212,6 +216,8 @@ export class NetworkObject extends EventHandler {
 
 /** What the network needs of the `game` that Easel gives a package. */
 export interface NetworkGame {
+  /** Of `public/game-settings.json`. */
+  readonly settings: { readonly tickRate: number };
   loadPrefab(path: string): Promise<object>;
   addPrefab(
     prefab: object,
@@ -235,6 +241,11 @@ export class Network extends EventHandler {
   readonly isOnline: boolean;
   readonly isHost: boolean;
   readonly playerId: number;
+  /**
+   * Steps per second of physics, rules and prediction: 60 or 30. Those of the server while the game is connected,
+   * and those of its Game Settings otherwise.
+   */
+  readonly tickRate: number;
   readonly players: ReadonlyMap<number, NetworkPlayer>;
   /** The path of the scene that the server or the rules of this game run, below `public/`. */
   readonly scene: string | null;

@@ -48,8 +48,8 @@ export function start(scripts) {
   Object.assign(globalThis.rules, {
     movements: () => movements.description,
     ready: (name, text) => String(movements.ready(name, text)),
-    step: (number, states, inputs) =>
-      movements.step(number, numbersAt(0, states), numbersAt(states, inputs)),
+    step: (number, states, inputs, rate) =>
+      movements.step(number, numbersAt(0, states), numbersAt(states, inputs), rate),
   });
 }
 

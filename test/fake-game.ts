@@ -85,20 +85,41 @@ export class FakeGame {
   private readonly scenes = new Map<string, Promise<Entity>>();
   /** What the loading screen did, in order. */
   readonly shown: string[] = [];
+  /** Seconds since the last step of physics. */
+  private elapsed = 0;
 
-  constructor(private readonly app: Application) {
+  /** @param settings Those of the game, in `public/game-settings.json`. */
+  constructor(
+    private readonly app: Application,
+    private readonly settings = { tickRate: 60 },
+  ) {
     this.start(setup, [OWN]);
+    // Packages start before physics.
+    const physics = { tickRate: settings.tickRate };
+    Object.assign(app, { physics });
     app.on('update', (dt: number) => {
-      app.fire('physics:step', dt);
-      this.bodies.forEach((body) => body.step(dt));
-      app.fire('physics:frame', 0, dt);
+      this.elapsed += dt;
+      const step = 1 / physics.tickRate;
+      // A frame of 1/60 of a second is one step or half of one, however exact that is.
+      while (this.elapsed > step - 1e-9) {
+        this.elapsed -= step;
+        app.fire('physics:step', step);
+        this.bodies.forEach((body) => body.step(step));
+      }
+      app.fire('physics:frame', Math.max(this.elapsed / step, 0), dt);
     });
+  }
+
+  /** What physics takes now, which a server can change. */
+  get tickRate(): number {
+    return (this.app as unknown as { physics: { tickRate: number } }).physics.tickRate;
   }
 
   /** Runs the code of a package that begins with the game. */
   start(setup: (app: Application, game: never) => void, types: ComponentDescription[]): void {
     const { app } = this;
     const game = {
+      settings: this.settings,
       ...{ loadPrefab: this.loadPrefab, addPrefab: this.addPrefab, loadScene: this.loadPrefab },
       ...{ addScene: this.addFile, findScene: this.findScene },
       onLoadScene: (listener: (typeof this.providers)[number]) =>

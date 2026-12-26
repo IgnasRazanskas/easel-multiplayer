@@ -11,6 +11,8 @@ import { Match } from './scripts/match';
 import { Runner, Runners } from './scripts/runner';
 
 const PORT = 17843;
+/** Steps per second that a game can choose. */
+const RATES = [60, 30];
 
 const place = (...position: number[]): SceneObject['components'][number] => ({
   ...{ type: 'transform', position, rotation: [0, 90, 0], scale: [1, 1, 1] },
@@ -106,8 +108,8 @@ afterAll(() => ground.remove());
 
 const play = (isDone: () => boolean): Promise<void> => ground.play(isDone);
 
-function createGame(): Playing & { arena: Arena; chair: Chair } {
-  const playing = ground.createGame();
+function createGame(tickRate?: number): Playing & { arena: Arena; chair: Chair } {
+  const playing = ground.createGame(tickRate);
   const script = <T>(name: string, type: string): T =>
     playing.game.find(name).script!.get(type) as unknown as T;
   return {
@@ -161,7 +163,8 @@ async function followTheScript(game: ReturnType<typeof createGame>): Promise<voi
   ]);
 }
 
-it('runs the rules in a game that is played alone', async () => {
+it.each(RATES)('runs the rules in a game that is played alone, at %i', async (rate) => {
+  ground.tickRate = rate;
   const sockets = vi.spyOn(globalThis, 'WebSocket');
   const game = createGame();
   game.network.playAlone(ADA);
@@ -170,7 +173,8 @@ it('runs the rules in a game that is played alone', async () => {
   expect(sockets).not.toHaveBeenCalled();
 });
 
-it.runIf(hasServer)('runs the same rules on a server', async () => {
+it.runIf(hasServer).each(RATES)('runs the same rules on a server, at %i', async (rate) => {
+  ground.tickRate = rate;
   await ground.startServer();
   const game = createGame();
   await ground.join(game, ADA);
@@ -273,11 +277,13 @@ async function run({ app, network }: ReturnType<typeof createGame>): Promise<num
   own.on('corrected', (metres: number) => corrections.push(metres));
 
   let steps = 0;
+  let fastest = 0;
   await play(() => {
+    fastest = Math.max(fastest, runner.drift.length());
     own.sendInput({ x: Math.sin(steps / 9), z: Math.cos(steps / 14), jump: steps % 40 === 0 });
     return ++steps > 120;
   });
-  expect(runner.drift.length()).toBeGreaterThan(1);
+  expect(fastest).toBeGreaterThan(5);
   // What rules do to it, its game cannot know before.
   own.sendInput({ x: 1 });
   // The server is behind, so it still speeds up when the game is nearly there.
@@ -292,23 +298,58 @@ async function run({ app, network }: ReturnType<typeof createGame>): Promise<num
 }
 const RUNS = { data: { runs: true } };
 
-it.runIf(canBuild)('moves a character with a script in a game that is played alone', async () => {
-  const errors = vi.spyOn(console, 'error');
-  const game = createGame();
-  game.network.playAlone(RUNS);
-  expect(await run(game)).toEqual([]);
-  expect(errors).not.toHaveBeenCalled();
-});
+it.runIf(canBuild).each(RATES)(
+  'moves a character with a script in a game that is played alone, at %i',
+  async (rate) => {
+    ground.tickRate = rate;
+    const errors = vi.spyOn(console, 'error');
+    const game = createGame();
+    game.network.playAlone(RUNS);
+    expect(await run(game)).toEqual([]);
+    expect(errors).not.toHaveBeenCalled();
+  },
+);
 
-it.runIf(canBuild && hasServer)('moves it like the server does', async () => {
-  const errors = vi.spyOn(console, 'error');
-  await ground.startServer();
-  const game = createGame();
-  await ground.join(game, RUNS);
-  expect(await run(game)).toEqual([]);
-  expect(errors).not.toHaveBeenCalled();
-  expect(ground.printed).not.toContain('error');
-});
+it.runIf(canBuild && hasServer).each(RATES)(
+  'moves it like the server does, at %i',
+  async (rate) => {
+    ground.tickRate = rate;
+    const errors = vi.spyOn(console, 'error');
+    await ground.startServer();
+    const game = createGame();
+    await ground.join(game, RUNS);
+    expect(await run(game)).toEqual([]);
+    expect(errors).not.toHaveBeenCalled();
+    expect(ground.printed).not.toContain('error');
+  },
+);
+
+it.runIf(canBuild && hasServer).each(RATES)(
+  'takes the %i steps of its server, whatever its own settings say',
+  async (rate) => {
+    const errors = vi.spyOn(console, 'error');
+    const warnings = vi.spyOn(console, 'warn');
+    const own = 90 - rate;
+    ground.tickRate = rate;
+    await ground.startServer();
+    const game = createGame(own);
+    game.network.playAlone(RUNS);
+    await play(() => game.app.root.findByName('Runner') !== null);
+    expect([game.network.tickRate, game.game.tickRate]).toEqual([own, own]);
+
+    await ground.join(game, RUNS);
+    expect([game.network.tickRate, game.game.tickRate]).toEqual([rate, rate]);
+    expect(await run(game)).toEqual([]);
+
+    game.network.disconnect();
+    expect([game.network.tickRate, game.game.tickRate]).toEqual([own, own]);
+    // It goes on alone, with its own steps.
+    game.network.playAlone(RUNS);
+    expect(await run(game)).toEqual([]);
+    expect(errors).not.toHaveBeenCalled();
+    expect(warnings).not.toHaveBeenCalled();
+  },
+);
 
 const matchOf = ({ app }: Playing): Match =>
   (app.root.findByName('Match') as Entity).script!.get('match') as unknown as Match;
@@ -387,14 +428,19 @@ it.runIf(canBuild && hasServer)('goes to other scenes with everyone on a server'
   await play(() => matchOf(bob).about.includes('Eve'));
 });
 
-it.runIf(canBuild && hasServer)('goes to other scenes with those a player hosts', async () => {
-  await ground.startServer('--with-companion', '--port', String(PORT + 1));
-  const [host, guest] = [createGame(), createGame()];
-  for (const { network } of [host, guest]) network.companion = `ws://127.0.0.1:${PORT + 1}`;
-  let address = '';
-  void host.network.host({ name: 'Ada', ...RUNS }).then((hosted) => (address = hosted.address));
-  await play(() => address !== '');
-  await ground.join(guest, { name: 'Bob' }, address);
-  await changeScenes(host, guest);
-  expect(host.network.isHost).toBe(true);
-});
+it.runIf(canBuild && hasServer).each(RATES)(
+  'goes to other scenes with those a player hosts, at %i',
+  async (rate) => {
+    ground.tickRate = rate;
+    await ground.startServer('--with-companion', '--port', String(PORT + 1));
+    const [host, guest] = [createGame(), createGame()];
+    for (const { network } of [host, guest]) network.companion = `ws://127.0.0.1:${PORT + 1}`;
+    let address = '';
+    void host.network.host({ name: 'Ada', ...RUNS }).then((hosted) => (address = hosted.address));
+    await play(() => address !== '');
+    await ground.join(guest, { name: 'Bob' }, address);
+    await changeScenes(host, guest);
+    expect(host.network.isHost).toBe(true);
+    expect([host, guest].map(({ game }) => game.tickRate)).toEqual([rate, rate]);
+  },
+);

@@ -3,8 +3,8 @@ import { attributeOf } from './attributes.js';
 import { HALF, marksOf, prepare } from './marks.js';
 import { NO_POWER, same } from './same-math.js';
 
-/** Seconds of a step, on both sides. */
-const STEP = 1 / 60;
+/** Steps per second where nobody says how many. */
+const TICK_RATE = 60;
 /** Numbers that the fields with `@predicted` and the input of one script can have together. */
 export const MAX_NUMBERS = 96;
 
@@ -274,8 +274,9 @@ export class Movements {
   /**
    * Takes a step. Afterwards, `state` has the numbers for the next one.
    * @param {Float32Array | Float64Array} input
+   * @param {number} [rate] - Steps per second. Programs that were made before games could choose do not say it.
    */
-  step(number, state, input) {
+  step(number, state, input, rate = TICK_RATE) {
     const { name, kind, own } = this.made[number];
     let at = 0;
     for (const [key, like] of kind.state) {
@@ -289,7 +290,7 @@ export class Movements {
       at += sizeOf(like);
     }
     try {
-      const result = same(() => own.predictedUpdate(this.mover, held, STEP));
+      const result = same(() => own.predictedUpdate(this.mover, held, 1 / rate));
       if (typeof result?.then === 'function') {
         result.then(null, () => undefined);
         throw new Error('It cannot be asynchronous.');

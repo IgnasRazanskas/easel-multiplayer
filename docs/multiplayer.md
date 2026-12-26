@@ -248,6 +248,7 @@ try {
 | `serverPackages`            | The names of the packages that have code on this server. Empty offline                                                                                                                                                                             |
 | `find(id)`                  | The entity of a network id, or null                                                                                                                                                                                                                |
 | `time`, `latency`           | The clock of the server in seconds since its scene started, and the seconds that a message there and back takes                                                                                                                                    |
+| `tickRate`                  | Steps in a second, 60 or 30: those of the server while connected, else those of the Game Settings ([Tick rate](#tick-rate))                                                                                                                        |
 | `interpolation`             | Seconds that objects of others are shown late. `null`, the default, is twice the send interval of the server                                                                                                                                       |
 | `isLoading`                 | Whether the scene of the server is on its way                                                                                                                                                                                                      |
 | `scene`                     | The path of the scene that the server runs, or the rules of a game that is played alone. Null otherwise                                                                                                                                            |
@@ -397,6 +398,11 @@ Other fields are an error. `server.json` is looked for in the current folder, th
 The server takes as many steps in a second as the game: **File ▸ Game Settings… ▸ Physics ▸ Tick rate**, which is `tickRate` in `public/game-settings.json`
 (page `game-settings`). It is 60 if nothing says otherwise, or 30. There is no field for it in `server.json`, so that all of a game has one rate. The server
 reads it from its `public` folder once, when it starts: start it again after a change.
+
+It is the rate of physics, of `serverUpdate` and `predictedUpdate` in [scripts](scripts.md), and of the code in Rust. **Everyone in a match has that of the server**:
+a game takes it over when it connects or hosts, and has its own again after that. `app.network.tickRate` says which one it is. Someone who plays alone has that
+of the Game Settings. `update` still runs in every frame, and what moves is drawn between two steps, so it looks as smooth with 30 on every screen. Turn the
+camera in `update`.
 
 - **30 needs half as many steps** of physics, rules and characters, so one computer has room for more players or objects. It suits a game without fast
   movement, such as a board game or a farm.
