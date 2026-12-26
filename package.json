@@ -13,6 +13,7 @@
     "rust",
     "steam"
   ],
+  "thumbnail": "images/thumbnail.png",
   "types": "index.d.ts",
   "easel": {
     "api": 4,
