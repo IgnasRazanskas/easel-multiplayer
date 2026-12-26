@@ -205,6 +205,17 @@ An object that is gone is no error: changes do nothing, and questions give zero 
 those of JSON; `json!({ "x": 1 })` makes one. `easel_net_server::math` has functions for vectors and
 rotations.
 
+A character with authority **Server** and no Predicted Movement is moved by its behaviour:
+
+```rust
+fn tick(&mut self, world: &mut World, id: ObjectId, dt: f32) {
+    let input = world.input(id);
+    let axis = |name: &str| (input[name].as_f64().unwrap_or(0.0) as f32).clamp(-1.0, 1.0);
+    let step = [axis("x") * 4.0 * dt, 0.0, axis("z") * 4.0 * dt];
+    world.move_character(id, step);
+}
+```
+
 ### Another scene
 
 `world.load_scene("scenes/Arena.scene.json")` moves all players to another scene, or to the same one from its start. The path is below
@@ -229,19 +240,8 @@ fn tick(&mut self, world: &mut World, _dt: f32) {
 }
 ```
 
-A server without a match in the scene goes on with nobody in it too, so `start` can also be called for a scene that
-nobody sees.
-
-A character with authority **Server** and no Predicted Movement is moved by its behaviour:
-
-```rust
-fn tick(&mut self, world: &mut World, id: ObjectId, dt: f32) {
-    let input = world.input(id);
-    let axis = |name: &str| (input[name].as_f64().unwrap_or(0.0) as f32).clamp(-1.0, 1.0);
-    let step = [axis("x") * 4.0 * dt, 0.0, axis("z") * 4.0 * dt];
-    world.move_character(id, step);
-}
-```
+The scene also changes while nobody is connected. The code of packages is made anew in the same way, and [rules](scripts.md#another-scene) in scripts
+start again. **Build Game** has to [include](multiplayer.md#a-dedicated-server) the scenes.
 
 ## A finished server
 

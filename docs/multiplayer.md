@@ -235,32 +235,67 @@ try {
 }
 ```
 
-| Of `app.network`            | Meaning                                                                                                                                       |
-| --------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
-| `connect(address, options)` | Joins a server. Resolves when all its objects are there. Options: `name` (`"Player"`) and `data` (null), which the server and all players get |
-| `host(options)`             | Starts a server on this computer and joins it ([Hosting in the game](#hosting-in-the-game))                                                   |
-| `disconnect()`              | Leaves. Spawned prefabs go away. For the host, the server ends                                                                                |
-| `playAlone(options)`        | Starts the [rules](scripts.md#playing-alone) anew without a server, for a player with this `name` and `data`                                  |
-| `state`                     | `'offline'`, `'connecting'` or `'online'`. `isOnline` is true for the last                                                                    |
-| `playerId`, `players`       | This player's id, and a `Map` of all players by id: `{ id, name, data }`                                                                      |
-| `call(name, args)`          | Calls the game on the server                                                                                                                  |
-| `scope(name)`               | The calls of a package that are not about one object ([Names of packages](#names-of-packages))                                                |
-| `serverPackages`            | The names of the packages that have code on this server. Empty offline                                                                        |
-| `find(id)`                  | The entity of a network id, or null                                                                                                           |
-| `time`, `latency`           | The clock of the server in seconds, and the seconds that a message there and back takes                                                       |
-| `interpolation`             | Seconds that objects of others are shown late. `null`, the default, is twice the send interval of the server                                  |
-| `scene`                     | The scene that the server runs                                                                                                                |
+| Of `app.network`            | Meaning                                                                                                                                                                                                                                            |
+| --------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `connect(address, options)` | Joins a server. Loads [its scene](#the-scene) if needed, and resolves when all its objects are there. If the game is on this server already, nothing changes. Options: `name` (`"Player"`) and `data` (null), which the server and all players get |
+| `host(options)`             | Starts a server on this computer and joins it ([Hosting in the game](#hosting-in-the-game))                                                                                                                                                        |
+| `disconnect()`              | Leaves. Spawned prefabs go away. For the host, the server ends                                                                                                                                                                                     |
+| `playAlone(options)`        | Starts the [rules](scripts.md#playing-alone) anew without a server, for a player with this `name` and `data`                                                                                                                                       |
+| `state`                     | `'offline'`, `'connecting'` or `'online'`. `isOnline` is true for the last                                                                                                                                                                         |
+| `playerId`, `players`       | This player's id, and a `Map` of all players by id: `{ id, name, data }`, also of those whose games still load the scene                                                                                                                           |
+| `call(name, args)`          | Calls the game on the server                                                                                                                                                                                                                       |
+| `scope(name)`               | The calls of a package that are not about one object ([Names of packages](#names-of-packages))                                                                                                                                                     |
+| `serverPackages`            | The names of the packages that have code on this server. Empty offline                                                                                                                                                                             |
+| `find(id)`                  | The entity of a network id, or null                                                                                                                                                                                                                |
+| `time`, `latency`           | The clock of the server in seconds since its scene started, and the seconds that a message there and back takes                                                                                                                                    |
+| `interpolation`             | Seconds that objects of others are shown late. `null`, the default, is twice the send interval of the server                                                                                                                                       |
+| `isLoading`                 | Whether the scene of the server is on its way                                                                                                                                                                                                      |
+| `scene`                     | The path of the scene that the server runs, or the rules of a game that is played alone. Null otherwise                                                                                                                                            |
 
 Events of `app.network`: `connected`, `disconnected` (reason), `playerjoin` and `playerleave` (player),
-`spawn`, `far` and `despawn` (entity), and `rpc:<name>` (args, from) for calls of the server to all games.
+`scenechange` and `sceneready` (path of [the scene](#the-scene)), `spawn`, `far` and `despawn` (entity), and `rpc:<name>` (args, from) for calls of the server to all games.
 
 An address without `ws://` in front gets it. Without an address, `connect()` uses
 `VITE_EASEL_SERVER` from a `.env` file of the project, or port 7777 of the computer that served the
 page, which is right for Play and for phones that test the game. A page that was opened
 with `https` can only connect to `wss://` addresses, as browsers demand.
 
-The game loads its scene itself, as in single player. Load the scene that the server runs; objects
-are matched by their `id` in the scene file, so both need the same version of it.
+### The scene
+
+`connect()` and `host()` take the game to the scene of the server. If that is there already, it stays. Otherwise the game loads it, and the
+scenes that were there go away, such as that of a menu. So a menu only calls `connect()`, and does not load anything itself. If the game calls
+`loadScene(app, path)` of `src/easel/load-scene.js` for the scene of the server, it gets the one that is there or on its way, and not a second one.
+
+When rules go to [another scene](scripts.md#another-scene), all games follow by themselves. The player stays connected, with the same `playerId` and `players`,
+and `state` stays `'online'`:
+
+1. `scenechange` fires with the path. The old scene is still there, but the server does not hear what its scripts say anymore.
+2. `despawn` fires for the networked objects, the loading screen shows, and `isLoading` is true. Once the file of the new scene is there, the old one is
+   destroyed with everything in it. What scripts added directly below `app.root` stays.
+3. The objects of the new scene get what the server knows of them, and its scripts start. What the server calls meanwhile comes after that.
+4. The loading screen hides, and `sceneready` fires. A game that is played alone has the same events.
+
+```js
+initialize() {
+  this.app.network.on('scenechange', this.saveSettings, this);
+  // A script goes with its scene, but what it listens to at app.network does not go by itself.
+  this.on('destroy', () => this.app.network.off('scenechange', this.saveSettings, this));
+}
+```
+
+- A script of the scene does not need `sceneready`: when its `initialize` runs, all of the scene is there. It is for what stays, such as the
+  [`setup`](https://github.com/IgnasRazanskas/easel-editor/blob/master/docs/packages.md) of a package.
+- `connect()` or `host()` in `initialize` runs each time that rules come back to that scene. The first gives the same connection if the address is the same, and the
+  second the same server if the options other than `name` and `data` are. To join again as somebody else, call `disconnect()` first.
+- The loading screen is the one of the game, `src/ui/screens/Loading.vue`, which can look different for a new scene. See **A new scene** on the page `ui` of the docs of Easel.
+- If the file cannot be loaded, the game tries it again after half a second and after two more. Then `connect()` fails, or `disconnected` fires, and the
+  game stays in the scene where it was, without a server.
+- If the connection is lost on the way, the game also stays where it was. If the old scene is gone already, it goes on to the new one and is there without
+  a server. To show a menu instead, listen to `disconnected` in something that stays, and load the scene of the menu there. `loadScene` does not remove
+  the scene that is there, so destroy its root too.
+- If the server goes elsewhere while a game still loads, the game only goes to the last scene.
+
+Objects are matched by their `id` in the scene file, so the game and the server need the same version of it.
 
 ## The server
 
@@ -343,7 +378,7 @@ computer. Phones that test the game and finished builds do not show it.
 | -------------- | -------------------------- | -------------------------------------------------------------------------------------------------------------------------- |
 | `public`       | `"../public"`              | Folder with scenes and prefabs, relative to `server.json`. A finished build works too                                      |
 | `scripts`      | `"scripts.js"`             | What Easel made of the [scripts with rules](scripts.md), relative to `server.json`. Without that file, nothing runs them   |
-| `scene`        | `"scenes/Main.scene.json"` | The scene to run, below that folder                                                                                        |
+| `scene`        | `"scenes/Main.scene.json"` | The scene to start with, below that folder. Rules can go to [others](scripts.md#another-scene)                             |
 | `playerPrefab` | `null`                     | What every player gets when they join, below that folder. `null` for nothing                                               |
 | `listen`       | `"0.0.0.0:7777"`           | Address and port. `127.0.0.1:7777` only lets this computer in                                                              |
 | `maxPlayers`   | `16`                       | Further players are told "The game is full."                                                                               |
@@ -433,7 +468,8 @@ With `--with-companion`, a server also lets games on this computer host.
 
 ### What the server simulates
 
-It reads the scene and prefabs once, when it starts or first spawns them, and runs 60 ticks a second:
+It reads the scene when it starts and each prefab when it first spawns it, all of them anew for [another scene](scripts.md#another-scene), and runs 60
+ticks a second:
 
 - Networked objects with authority **Server**, or without an owner, are simulated with their
   Collider, Rigidbody, Joint and Character Controller. One with a [Predicted Movement](prediction.md) goes where that says.
@@ -505,7 +541,7 @@ const { invites } = await this.app.network.host({ name: 'Ada', lan: true });
 | `name`, `data` | As for `connect` | Who the host is                                                                                                                  |
 | `lan`          | `false`          | Whether others can join over the network, at the `listen` address of `server.json`, or on another port if something has that one |
 | `relay`        | `null`           | A relay over which others can join, such as `'steam'` ([Steam](#steam))                                                          |
-| `scene`        | `server.json`    | The scene to run                                                                                                                 |
+| `scene`        | `server.json`    | The scene to start with                                                                                                          |
 | `maxPlayers`   | `server.json`    | How many can join, with the host                                                                                                 |
 
 The server ends when the host disconnects or closes the game. It is the same server as a dedicated
@@ -609,7 +645,7 @@ same: scenery needs none, and a Collider without one is an obstacle on the serve
 
 - Calls are not checked against where things were when a player saw them.
 - Only characters, lifts and doors can be [predicted](prediction.md#what-is-not-possible-yet).
-- A server runs one scene. It cannot change scenes, except by starting another server.
+- Players in different scenes at once. A server has one scene, and [moves everyone](scripts.md#another-scene) to the next one.
 - Hiding an object from a certain player. Only the [distance](#only-what-is-near) decides what a game hears of.
 - Clients cannot spawn objects. Call a rule, which decides.
 - A finished server for macOS or ARM processors.

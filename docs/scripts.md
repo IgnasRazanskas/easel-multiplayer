@@ -131,14 +131,14 @@ arrives as `null`. A `Map`, a `Set` and other classes cannot be sent.
 
 These run as rules, if the script has them. All can be left out:
 
-| Function                         | When                                                                                                          |
-| -------------------------------- | ------------------------------------------------------------------------------------------------------------- |
-| `serverStart()`                  | Once, when the object is there. For the objects of the scene, all of them and their scripts are there by then |
-| `serverUpdate(dt)`               | 60 times a second, before each step of physics. `dt` is always 1/60                                           |
-| `serverStop()`                   | When the object is destroyed. `this.entity` still says where it was                                           |
-| `serverOwnerChanged(owner, old)` | It belongs to another player now. Both are ids, and 0 is nobody                                               |
-| `playerJoined(player)`           | On every script with rules, when a player joined: `{ id, name, data }`. Someone who plays alone joins too     |
-| `playerLeft(player)`             | When a player left. The prefabs that belonged to that player are destroyed right after it                     |
+| Function                         | When                                                                                                                                                                                                     |
+| -------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `serverStart()`                  | Once, when the object is there. For the objects of the scene, all of them and their scripts are there by then, and nobody has joined yet                                                                 |
+| `serverUpdate(dt)`               | 60 times a second, before each step of physics. `dt` is always 1/60                                                                                                                                      |
+| `serverStop()`                   | When the object is destroyed, or the game goes to [another scene](#another-scene). `this.entity` still says where it was                                                                                 |
+| `serverOwnerChanged(owner, old)` | It belongs to another player now. Both are ids, and 0 is nobody                                                                                                                                          |
+| `playerJoined(player)`           | On every script with rules, when the game of a player has the scene: `{ id, name, data }`. That is after they connected, and again in [another scene](#another-scene). Someone who plays alone joins too |
+| `playerLeft(player)`             | When a player left. The prefabs that belonged to that player are destroyed right after it                                                                                                                |
 
 ## What rules can use
 
@@ -166,7 +166,10 @@ PlayCanvas and Easel, with the same names:
 | Of `this.app`                                           | Meaning                                                                                                                                                                                        |
 | ------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `network.spawn(prefab, options)`                        | [Creates a prefab](#spawning) in all games                                                                                                                                                     |
-| `network.players`                                       | A `Map` of all players by their ids: `{ id, name, data }`                                                                                                                                      |
+| `network.loadScene(path)`                               | Moves all players to [another scene](#another-scene)                                                                                                                                           |
+| `network.scene`                                         | The path of the scene, such as `scenes/Main.scene.json`                                                                                                                                        |
+| `network.players`                                       | A `Map` of the players in the scene by their ids: `{ id, name, data }`                                                                                                                         |
+| `network.loading`                                       | The same for those who are connected, and whose games still load the scene                                                                                                                     |
 | `network.findScripts(name)`                             | All scripts with rules that have this name, as a list                                                                                                                                          |
 | `network.findByName(name)`, `network.find(id)`          | An entity with a Network Object, or null                                                                                                                                                       |
 | `network.nextSpawnPoint()`                              | Takes turns between the objects of the scene with the tag `spawn-point`                                                                                                                        |
@@ -174,7 +177,7 @@ PlayCanvas and Easel, with the same names:
 | `network.broadcast(name, args)`                         | The same in all games                                                                                                                                                                          |
 | `network.kick(player, reason)`                          | Removes a player                                                                                                                                                                               |
 | `network.setView(player, from)`                         | Where a player looks from, if the game only sends [what is near](multiplayer.md#only-what-is-near): an entity, which it follows, a `Vec3`, or null for the player's own object as at the start |
-| `network.time`                                          | Seconds since the rules started                                                                                                                                                                |
+| `network.time`                                          | Seconds since the scene started                                                                                                                                                                |
 | `physics.raycast(origin, direction, distance, exclude)` | As in games, see `physics`: `{ entity, distance, point, normal }` or null. `entity` is null for what has no Network Object                                                                     |
 | `on`, `once`, `off`, `fire`                             | Events between rules. Games do not hear them                                                                                                                                                   |
 
@@ -227,13 +230,93 @@ to see it. If it cannot be spawned, `spawn` throws an error on a server. Alone, 
 the entity is gone. You can move and push the new entity at once, but its scripts start only when the function that spawned it is done. So give them
 values with `scripts`, and not through `bullet.script`.
 
-A script that runs only in one game can still create things that only this player sees, with `this.app.easel.loadPrefab` as in every game.
+### Another scene
+
+A rule can move everyone to another scene, such as from a lobby to an arena, or from round to round:
+
+```ts
+// src/scripts/match.ts, on an object with a Network Object in each scene of the game
+import { NetworkScript, type NetworkPlayer } from 'easel-net';
+import type { Entity } from 'playcanvas';
+
+/** How often each player won, by their ids. What is at the top of a file stays when the scene changes. */
+const wins = new Map<number, number>();
+
+export class Match extends NetworkScript {
+  static scriptName = 'match';
+
+  /**
+   * Where the next round is, below public/.
+   * @attribute
+   */
+  next = 'scenes/Arena.scene.json';
+
+  /** @attribute */
+  playerPrefab: Entity | null = null;
+
+  /** @synced */
+  table: { name: string; wins: number }[] = [];
+
+  // Everyone comes by here in every scene, so they get a new character in each.
+  playerJoined(player: NetworkPlayer) {
+    const at = this.app.network.nextSpawnPoint();
+    this.app.network.spawn(this.playerPrefab!, { at, owner: player });
+    this.table = [...this.table, { name: player.name, wins: wins.get(player.id) ?? 0 }];
+  }
+
+  /** For the rules of other scripts, such as a goal. */
+  end(winner: NetworkPlayer) {
+    wins.set(winner.id, (wins.get(winner.id) ?? 0) + 1);
+    this.app.network.loadScene(this.next);
+  }
+}
+```
+
+The path is below `public/`. That of the scene itself, `loadScene(this.app.network.scene!)`, starts it from its beginning. Games load the scene by themselves
+and show the [loading screen](multiplayer.md#the-scene) meanwhile. This works the same alone, hosted by a player and on a server. In this order:
+
+1. The rule that called `loadScene` runs to its end, and so does the step. If it was called more than once, the last call counts.
+2. `serverStop` runs on all scripts. What they `broadcast` there still reaches all games. A `loadScene` in there does nothing. `playerLeft` does not run.
+3. The next scene starts: `serverStart` runs, with nobody in `network.players`.
+4. `playerJoined` runs for each player as soon as their game has the scene. Nobody waits for the others, and slow ones have as long as they need.
+   `network.loading` has those who are not there yet.
+
+| Stays                                                                   | Is new                                                                                              |
+| ----------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------- |
+| The connection of each player, with their `id`, `name` and `data`       | All objects, also spawned ones and the characters of players                                        |
+| Variables outside of the class, at the top of a file, like `wins` above | Scripts with all their fields, timers of `setTimeout` and `setInterval`, and what listens with `on` |
+|                                                                         | Physics, and `network.time`, which begins at 0                                                      |
+
+- On a server, variables at the top of a file last until the server ends, also for the next players. Alone, they last until the page is loaded anew. So empty
+  them where a new match begins, if it should start from nothing.
+- To begin only when everyone is there, look at it in each step, as someone can also leave while loading. `playerLeft` runs only for those who had
+  joined the scene:
+
+  ```ts
+  serverUpdate() {
+    const { players, loading } = this.app.network;
+    if (!this.isRunning && players.size > 0 && loading.size === 0) this.isRunning = true;
+  }
+  ```
+
+- To not wait forever, remove who is too slow: `for (const player of loading.values()) this.app.network.kick(player, 'Too slow')`.
+- If the scene is missing or has a mistake, `loadScene` throws an error on a server, and the game goes on where it is. Alone, the file is read after the call:
+  the game goes on until it is there, and the console says it if that fails.
+- Someone who connects later gets to the scene that is played then. The `scene` in `server.json` is only the first one.
+- **Build Game** has to [include](multiplayer.md#a-dedicated-server) every scene that rules go to.
+- All players are in the same scene. Some of them in another one is not possible.
+
+### Things for one player
+
+A script that runs only in one game can still create things that only this player sees, as in every game: with `loadPrefab` and `addPrefab` of
+`src/easel/load-scene.js`.
 
 ## Playing alone
 
 A game with rules that does not connect is played alone. Its rules start by themselves right after the scene is there, unless a script
 called `connect()` or `host()` in `initialize`. They stop when it connects later, and start anew after `disconnect()`. Objects of the scene are where they were then, so
 load the scene again for a game from the beginning.
+Rules can do that, and go to [other scenes](#another-scene), as on a server.
 
 - There is one player with the id 1, called `Player`, for whom `playerJoined` runs. `app.network.playAlone({ name: 'Ada', data: { color: 'red' } })`
   starts the rules anew for a player with that name and data, for example from the button of a menu.
@@ -347,12 +430,12 @@ different:
 - If the code outside of functions fails, such as `const title = document.title` at the top of a file, the server does not start, and says why.
 - A mark in a script that extends `Script` instead of `NetworkScript` does nothing. The console of the game says so.
 - On a server, a rule that runs for longer than a second is stopped, for example one with an endless loop, and so is one that needs more
-  memory than the 256 MB that all rules have. Its script does not run again until the server starts anew, and the rest of the game goes on. A step has
+  memory than the 256 MB that all rules have. Its script does not run again until the next [scene](#another-scene) starts, and the rest of the game goes on. A step has
   only 1/60 of a second, so everything slower than a few milliseconds makes the game stutter for everyone.
 - The component of the script and the Network Object belong on the same object. In a prefab that is its root: on a child, the rules do not run, and the
   console says so. Scripts that code adds with `entity.script.create` have no rules.
 - `this.entity` of rules has no `parent`, `children`, `findByName` or `tags`. Name other objects in attributes.
 - Rules cannot change what belongs to the authority **Owner**: the game of the owner decides where such an object is. They can `teleport` it.
-- Rules cannot load another scene, and have nothing to save a game with yet.
+- Rules have nothing to save a game with yet.
 - `Math.random()` is fine in rules, because they decide only once.
 - `this.entity.network.vars`, `set` and `call` are for scripts without rules, and for [Rust code](rust-server.md). Rules do not have them.

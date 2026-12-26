@@ -383,6 +383,8 @@ A game with [a server in Rust](rust-server.md) gets one that is compiled from `s
 
 The game and the server each know which code and which scene they were made of. If those differ, the game says so in the console, **does not predict**, and
 shows its character where the server says. The reason is mostly a scene that was not saved, or a server that was not started again.
+In [another scene](scripts.md#another-scene), prediction begins anew by itself, shortly after the character is there. That is another object, so its fields with
+`@predicted` have their first values.
 
 `server/crates/` has two more crates for this. `easel-movements` lists what the game and its packages add, and is written by Easel. `easel-net-page` is what becomes WebAssembly.
 

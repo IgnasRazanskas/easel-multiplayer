@@ -112,7 +112,7 @@ impl Component for Door {
     }
 }
 
-/// One for the whole server.
+/// One for the whole scene.
 struct Greeter;
 
 impl System for Greeter {
@@ -140,7 +140,7 @@ pub fn set_open(world: &mut World, door: ObjectId, is_open: bool) {
 | `Package`               | What it adds                                                                                                                      |
 | ----------------------- | --------------------------------------------------------------------------------------------------------------------------------- |
 | `component(type, make)` | Code for every networked object that has a component, by the complete type in the scene. `make` gives a new value for each object |
-| `system(make)`          | Code that is not about one object. Each server has one, so a program that hosts several games does not mix them                   |
+| `system(make)`          | Code that is not about one object. Each scene that a server goes to gets a new one                                                |
 
 A `Component` has the same functions as a [`Behaviour`](rust-server.md#the-code): `spawned`, `tick`, `rpc`, `touched`, `released`,
 `owner_changed` and `despawned`. A `System` has `start`, `tick`, `joined`, `left` and `rpc` of a `Game`. All are optional. The field **Behaviour**
@@ -158,6 +158,8 @@ Good to know:
   before.
 - In `System::joined`, the player does not have their character yet, as the game spawns it afterwards. In `System::left`, what they own is still there.
 - `despawned` runs after the object is gone, so remember what you need of it.
+- When the game goes to [another scene](rust-server.md#another-scene), all of this is made anew: `start` runs, and `joined` for each player as soon as their game
+  has the scene. `despawned` and `left` do not run for the old one. Keep what has to last in a `static`, by the ids of players, which stay the same.
 - Only one thing runs at a time, so nothing has to be locked. Do not wait for files or the network in there: that holds up the whole server.
 - A panic ends the server for everyone. Do not `unwrap` what comes from a player.
 
