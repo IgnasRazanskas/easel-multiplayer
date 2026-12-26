@@ -252,6 +252,25 @@ fn goes_as_far_in_a_second_whatever_its_steps_are() {
 }
 
 #[test]
+fn stays_on_the_floor_that_it_begins_on_with_long_steps() {
+    // From right on it to two centimetres above. A fall of one step is longer than its skin of one.
+    for above in 0..40 {
+        let height = 101.0 + above as f32 * 0.0005;
+        let mut test = Test::with_rate([0.0, height, 0.0], 30);
+        let world = test.server.world_mut();
+        let guard = world.find("Guard").unwrap();
+        world.teleport(guard, [-15.0, height, 15.0], [0.0, 0.0, 0.0, 1.0]);
+        test.run(60, 3, &Value::Null, |_| false);
+        let place = test.place();
+        assert!((place[1] - 101.01).abs() < 0.005, "{place:?} from {above}");
+        assert!(test.server.world().is_grounded(test.own));
+        assert!(test.corrections[1..].iter().all(|own| own.moved == 0.0));
+        let other = test.server.world().position(guard);
+        assert!((other[1] - 101.01).abs() < 0.005, "{other:?} from {above}");
+    }
+}
+
+#[test]
 fn rides_a_lift() {
     for rate in RATES {
         let mut test = Test::with_rate([0.0, 1.3, 8.0], rate);

@@ -22,6 +22,11 @@ fn gets_to_the_same_places_as_in_a_page() {
     walk(60, "places.json");
 }
 
+#[test]
+fn gets_to_the_same_places_with_30_steps_per_second() {
+    walk(30, "places-30.json");
+}
+
 fn walk(rate: u32, file: &str) {
     let steps = TickRate::new(rate.into());
     let mut page = Page::new(movements(), &Packages::default());

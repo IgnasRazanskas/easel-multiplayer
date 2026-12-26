@@ -10,7 +10,7 @@ use rapier3d::control::{CharacterAutostep, CharacterLength, KinematicCharacterCo
 use rapier3d::geometry;
 use rapier3d::na::{Quaternion, Translation3, Unit, UnitQuaternion};
 use rapier3d::parry::bounding_volume::BoundingVolume;
-use rapier3d::parry::query;
+use rapier3d::parry::query::{self, DefaultQueryDispatcher, PersistentQueryDispatcher};
 use rapier3d::prelude::*;
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -62,6 +62,7 @@ pub struct Physics {
     /// The objects of colliders that were removed since the last step, which says that their touches ended.
     removed: HashMap<ColliderHandle, ObjectId>,
     gravity: Vec3,
+    rate: TickRate,
     pipeline: PhysicsPipeline,
     parameters: IntegrationParameters,
     islands: IslandManager,
@@ -126,6 +127,7 @@ impl Physics {
         Self {
             removed: HashMap::new(),
             gravity,
+            rate,
             pipeline: PhysicsPipeline::new(),
             parameters,
             islands: IslandManager::new(),
@@ -457,7 +459,7 @@ impl Physics {
     }
 
     fn move_characters(&mut self) {
-        let dt = self.parameters.dt;
+        let (rate, dt) = (self.rate, self.parameters.dt);
         let strength = length(self.gravity);
         let up = if strength > 0.0 {
             scale(self.gravity, -1.0 / strength)
@@ -512,9 +514,11 @@ impl Physics {
                 filter,
             );
             let (shape, at) = (collider.shape(), collider.position());
+            let raised = lift(rate, &walker.controller, &queries, shape, at, delta);
+            let at = Translation::from(vector(raised)) * at;
             let movement =
-                walker.controller.move_shape(dt, &queries, shape, at, vector(delta), |_| {});
-            let moved = array(&movement.translation);
+                walker.controller.move_shape(dt, &queries, shape, &at, vector(delta), |_| {});
+            let moved = add(raised, array(&movement.translation));
             walker.is_grounded = movement.grounded;
             let hit_ceiling =
                 walker.vertical_speed > 0.0 && dot(moved, up) < dot(delta, up) - 0.0001;
@@ -582,6 +586,64 @@ pub(crate) fn controller_of(settings: &Character) -> KinematicCharacterControlle
         normal_nudge_factor: (settings.skin_width * 0.1).min(0.001),
         ..KinematicCharacterController::default()
     }
+}
+
+/// A character that is deeper in the floor than this many skins stays there.
+const MAX_LIFT: f32 = 10.0;
+
+/// How far a character has to go up before it moves, so that the floor stops it.
+///
+/// It keeps a distance to everything, its skin. The casts of Rapier are wrong from a place that is closer to the
+/// floor, and then it sinks and falls through. That happens to one that falls further in a step than its skin is
+/// thick, which is each that stands somewhere with 30 steps per second. With 60 it hardly ever does, and those
+/// move as they always did.
+pub(crate) fn lift(
+    rate: TickRate,
+    controller: &KinematicCharacterController,
+    queries: &QueryPipeline,
+    shape: &dyn geometry::Shape,
+    at: &Isometry<Real>,
+    delta: Vec3,
+) -> Vec3 {
+    let up = array(&controller.up);
+    let CharacterLength::Absolute(skin) = controller.offset else {
+        return [0.0; 3];
+    };
+    if rate >= TickRate::default() || dot(delta, up) >= 0.0 {
+        return [0.0; 3];
+    }
+    let region = shape.compute_aabb(at).loosened(skin);
+    // Where one that stands still is.
+    let wanted = skin + controller.normal_nudge_factor;
+    let mut raised: f32 = 0.0;
+    let mut touches: Vec<ContactManifold> = Vec::new();
+    for (_, other) in queries.intersect_aabb_conservative(region) {
+        touches.clear();
+        let place = at.inv_mul(other.position());
+        // Unlike those for a single point, these are exact on a floor that is kilometres wide.
+        let _ = DefaultQueryDispatcher.contact_manifolds(
+            &place,
+            shape,
+            other.shape(),
+            skin,
+            &mut touches,
+            &mut None,
+        );
+        for touch in &touches {
+            // Towards the other. What is steeper is a wall.
+            let below = -dot(array(&(at.rotation * touch.local_n1)), up);
+            let nearest = touch.points.iter().map(|point| point.dist);
+            let nearest = nearest.fold(skin, f32::min);
+            if below > 0.5 && nearest < skin {
+                raised = raised.max((wanted - nearest) / below);
+            }
+        }
+    }
+    // One that is deep in something, such as a hill that it began under, stays there.
+    if raised > skin * MAX_LIFT {
+        return [0.0; 3];
+    }
+    scale(up, raised)
 }
 
 impl Walker {

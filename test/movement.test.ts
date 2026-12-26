@@ -15,7 +15,10 @@ const object = (id: number, position: number[], more: object): object => ({
 });
 
 /** `server/tests/movement.rs` does the same on this system, and writes the places. */
-it.runIf(canBuild).each([[60, 'places.json']])(
+it.runIf(canBuild).each([
+  [60, 'places.json'],
+  [30, 'places-30.json'],
+])(
   'moves characters like the server does, to the last bit, with %i steps a second',
   async (rate, file) => {
     const code = await MovementCode.compile(buildMovement());

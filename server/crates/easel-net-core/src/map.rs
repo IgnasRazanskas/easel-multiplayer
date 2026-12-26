@@ -8,7 +8,7 @@
 use crate::loader::{Loader, Planned, Source};
 use crate::movement::{AnyMovement, Path};
 use crate::physics::{
-    array, build_collider, controller_of, direction, point, quat, rotation, vector,
+    array, build_collider, controller_of, direction, lift, point, quat, rotation, vector,
 };
 use crate::rate::TickRate;
 use crate::scene::{BodyType, Pose};
@@ -813,6 +813,8 @@ impl Mover<'_> {
                 .exclude_sensors()
                 .groups(self.character.groups),
         };
+        let raised = lift(self.map.rate, &controller, &queries, &*shape, &at, delta);
+        let at = Translation::from(vector(raised)) * at;
         let mut hits = Vec::new();
         let dt = self.map.rate.dt();
         let result = controller.move_shape(dt, &queries, &*shape, &at, vector(delta), |hit| {
@@ -834,7 +836,7 @@ impl Mover<'_> {
                 });
             }
         }
-        let moved = array(&result.translation);
+        let moved = add(raised, array(&result.translation));
         self.stand.position = add(self.stand.position, moved);
         (moved, result.grounded)
     }
