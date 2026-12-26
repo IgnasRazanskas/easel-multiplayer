@@ -1,6 +1,7 @@
 //! What a server and its games agree on: the [`packet`] format, the messages in it, and how packets
 //! travel. Everything above [`transport`] is the same whether they go over WebSockets or a relay.
 
+pub mod changes;
 pub mod math;
 pub mod memory;
 pub mod message;
