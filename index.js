@@ -1,5 +1,6 @@
 import { EventHandler, Quat, Vec3 } from 'playcanvas';
 import {
+  applyChanges,
   decodePacket,
   encodeMessage,
   encodeTransforms,
@@ -1093,6 +1094,11 @@ class SpawnRecord {
     this.data = data;
     /** What was said about it since, also while it waits. */
     this.latest = { owner: data.owner };
+    /**
+     * Its variables as the server knows them. Scripts only get copies, and what this game sets is not in it, or
+     * the next changes would not fit.
+     */
+    this.said = { ...structuredClone(data.vars) };
   }
 
   keep(time, { position, rotation }) {
@@ -1173,15 +1179,26 @@ const HANDLERS = {
       object.entity.setRotation(...rotation);
       object.teleport();
     }),
-  vars(network, { id, vars }) {
+  vars(network, { id, vars = {}, changes = {} }) {
     const record = network.records.get(id);
     if (!record) return;
-    record.latest.vars = { ...record.latest.vars, ...vars };
-    network.prediction.setVars(id, vars);
+    const { said } = record;
+    Object.assign(said, vars);
+    try {
+      for (const [name, edits] of Object.entries(changes)) applyChanges(said[name], edits);
+    } catch (error) {
+      // Better none than a wrong one, which would stay wrong.
+      network.end(`What the server changed cannot be read: ${error.message}`);
+      return;
+    }
+    const names = Object.keys({ ...vars, ...changes });
+    const given = structuredClone(Object.fromEntries(names.map((name) => [name, said[name]])));
+    record.latest.vars = said;
+    network.prediction.setVars(id, given);
     record.run((object) => {
       // What was set here since is newer, and on its way to the server.
-      const changes = Object.entries(vars).filter(([name]) => !(name in object.changes));
-      object.applyVars(Object.fromEntries(changes));
+      const newer = Object.entries(given).filter(([name]) => !(name in object.changes));
+      object.applyVars(Object.fromEntries(newer));
     });
   },
   rpc(network, { id, name, args, from }) {

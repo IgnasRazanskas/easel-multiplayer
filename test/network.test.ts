@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { readFileSync } from 'node:fs';
 import { deflateSync } from 'node:zlib';
 import { Application, NullGraphicsDevice, Quat, Script, Vec3, type Entity } from 'playcanvas';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
@@ -9,7 +10,13 @@ import {
   type NetworkObject,
   type NetworkObjectScope,
 } from '../index.js';
-import { decodePacket, encodeTransforms, PACKED, unpackMessages } from '../network-protocol.js';
+import {
+  applyChanges,
+  decodePacket,
+  encodeTransforms,
+  PACKED,
+  unpackMessages,
+} from '../network-protocol.js';
 import vectors from '../server/crates/easel-net/tests/protocol-vectors.json';
 import { bodyOf, FakeGame, type SceneObject } from './fake-game';
 import { FakeSocket, type Message } from './fake-socket';
@@ -139,6 +146,26 @@ it('reads and writes the same packets as the Rust crates', () => {
   expect(packets.length).toBeGreaterThan(1);
   expect(Math.max(...packets.map((p) => p.length))).toBeLessThanOrEqual(1150);
   expect(packets.flatMap((p) => decodePacket(p).transforms)).toEqual(many);
+});
+
+it('comes to the same values as the Rust crates from what changed', () => {
+  // Not imported, because `__proto__` is something else in a module.
+  const file = readFileSync('server/crates/easel-net/tests/changes.json', 'utf8');
+  type Case = { what: string; old: unknown; new: unknown; value: unknown; edits: unknown };
+  const { changes, unfit } = JSON.parse(file) as Record<'changes' | 'unfit', Case[]>;
+  for (const { what, old, new: wanted, edits } of changes) {
+    applyChanges(old, edits);
+    // As texts, because the keys have to be in the same order too.
+    expect(JSON.stringify(old), what).toBe(JSON.stringify(wanted));
+  }
+  for (const { what, value, edits } of unfit) {
+    expect(() => applyChanges(value, edits), what).toThrow('do not fit');
+  }
+  expect(({} as { name?: string }).name).toBeUndefined();
+  const many = Array.from({ length: 300_000 }, (_, i) => i);
+  const list = ['first', 'last'];
+  applyChanges(list, [[[], 1, 0, ...many]]);
+  expect([list.length, list[1], list.at(-1)]).toEqual([300_002, 0, 'last']);
 });
 
 /** Many messages in one packet, as a server sends them to someone who joins. */
@@ -295,6 +322,106 @@ it('calls the rules of a server, and shows what they decide', async () => {
   expect(said.slice(2)).toEqual(['Player sat']);
 });
 
+it('gives scripts whole values of their own if only a part changed', async () => {
+  type Item = { name: string; count: number; owner?: Entity | null };
+  const said: unknown[] = [];
+  class Bag extends NetworkScript {
+    static override scriptName = 'bag';
+    static scriptTags = [{ name: 'items', kind: 'field', tags: { synced: '' } }];
+    items: Item[] = [];
+    itemsChanged(items: Item[], old?: Item[]): void {
+      said.push(
+        structuredClone([items, old].map((list) => list?.map(({ name, count }) => name + count))),
+      );
+      // Whatever a script does with them, the next change is right.
+      for (const list of [items, old ?? []]) list.splice(0, 1, { name: 'Broken', count: 0 });
+    }
+  }
+  app.scripts.add(Bag);
+  app.start();
+  game.addScene([object('Bag', { type: 'network-object' }, { type: 'script:bag' })]);
+  const items = [
+    { name: 'Potion', count: 1 },
+    { name: 'Arrow', count: 2 },
+  ];
+  const vars = { 'bag.items': items, plain: { list: [1, 2] } };
+  const socket = await join(spawned(3, { scene: 'Bag', vars }));
+  tick(1);
+  said.length = 0;
+  const { network: own } = network.find(3)!;
+  const change = (edits: unknown): Message => ({
+    t: 'vars',
+    id: 3,
+    changes: { 'bag.items': edits },
+  });
+  socket.say(change([[[1, 'count'], 3]]));
+  expect(said.splice(0)).toEqual([
+    [
+      ['Potion1', 'Arrow3'],
+      ['Broken0', 'Arrow2'],
+    ],
+  ]);
+  // Two at once, and an entity that this game hears of later.
+  const sword = { name: 'Sword', count: 1, owner: { $e: 7 } };
+  socket.say(
+    change([
+      [[], 2, 0, sword],
+      [[], 0, 1],
+    ]),
+    playerOf(7, 2),
+  );
+  expect(said.splice(0)).toEqual([
+    [
+      ['Arrow3', 'Sword1'],
+      ['Broken0', 'Arrow3'],
+    ],
+  ]);
+  await vi.waitFor(() => expect(network.find(7)).not.toBeNull());
+  const { bag } = network.find(3)!.script as unknown as { bag: Bag };
+  expect(bag.items[1]!.owner).toBe(network.find(7));
+
+  // The same for variables without a script, together with one that comes whole.
+  const heard = vi.fn();
+  own!.on('var:plain', (value, old) => void heard(structuredClone(value), structuredClone(old)));
+  (own!.vars['plain'] as { list: number[] }).list.push(9);
+  socket.say({ t: 'vars', id: 3, vars: { life: 5 }, changes: { plain: [[['list'], 2, 0, 3]] } });
+  expect(heard.mock.calls).toEqual([[{ list: [1, 2, 3] }, { list: [1, 2, 9] }]]);
+  expect(own!.vars['life']).toBe(5);
+
+  // Far away it hears nothing, and gets all of it when it is near again.
+  socket.say({ t: 'far', id: 3 });
+  socket.say(change([[[0, 'count'], 100]]));
+  const now = [{ name: 'Arrow', count: 50 }];
+  socket.say(spawned(3, { scene: 'Bag', vars: { 'bag.items': now } }));
+  // What has an entity in it is always read anew, so that one is as the server said.
+  expect(said.splice(0)).toEqual([[['Arrow50'], ['Arrow3', 'Sword1']]]);
+  socket.say(change([[[0, 'count'], 51]]));
+  expect(said.splice(0)).toEqual([[['Arrow51'], ['Broken0']]]);
+
+  // It would be wrong from then on, so it does not go on.
+  const onDisconnected = vi.fn();
+  network.on('disconnected', (reason) => void onDisconnected(reason));
+  socket.say(change([[[5, 'count'], 1]]));
+  expect(onDisconnected).toHaveBeenCalledWith(expect.stringContaining('do not fit'));
+  expect(said).toEqual([]);
+});
+
+it('changes what it owns without a mistake in what the server changes', async () => {
+  const list = Array.from({ length: 20 }, (_, i) => i);
+  const { object: own } = playerOf(7, 1) as { object: Message };
+  const socket = await join({ t: 'spawn', object: { ...own, vars: { list } } });
+  const mine = network.find(7)!.network!;
+  const change = (at: number, value: number): Message => ({
+    ...{ t: 'vars', id: 7, changes: { list: [[[at], value]] } },
+  });
+  mine.set('list', [1, 2, 3]);
+  socket.say(change(4, 40));
+  expect(mine.vars['list']).toEqual([1, 2, 3]); // what was set here is on its way
+  tick(0.1);
+  socket.say(change(5, 50));
+  expect(mine.vars['list']).toEqual(list.with(4, 40).with(5, 50));
+});
+
 it('sends what it owns, with a few repeats once it stops', async () => {
   const socket = await join(playerOf(7, 1), playerOf(8, 2));
   tick(2);
@@ -391,14 +518,15 @@ it('keeps what is said about an object until its prefab has loaded', async () =>
   const socket = await join();
   socket.say(
     playerOf(9, 2),
-    { t: 'vars', id: 9, vars: { health: 1 } },
+    { t: 'vars', id: 9, vars: { health: 1, seats: ['Ada', null] } },
+    { t: 'vars', id: 9, changes: { seats: [[[1], 'Bob']] } },
     { t: 'owner', id: 9, owner: 1 },
     playerOf(10, 2),
     { t: 'despawn', id: 10 },
   );
   expect(network.find(9)).toBeNull();
   await vi.waitFor(() => expect(network.find(9)).not.toBeNull());
-  expect(network.find(9)!.network!.vars).toEqual({ health: 1 });
+  expect(network.find(9)!.network!.vars).toEqual({ health: 1, seats: ['Ada', 'Bob'] });
   expect(network.find(9)!.network!.isOwner).toBe(true);
   await vi.waitFor(() => expect(app.root.find('name', 'Player')).toHaveLength(1));
 });

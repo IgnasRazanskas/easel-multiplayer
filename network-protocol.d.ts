@@ -35,5 +35,7 @@ export function encodeTransforms(
   transforms: readonly NetworkTransform[],
   precision?: number,
 ): Uint8Array<ArrayBuffer>[];
+/** Does the edits of a server to the list or object that they were made for. Throws if they do not fit. */
+export function applyChanges(value: unknown, edits: unknown): void;
 export function decodePacket(data: ArrayBuffer | Uint8Array): Packet;
 export function unpackMessages(packed: Uint8Array): Promise<Record<string, unknown>[]>;

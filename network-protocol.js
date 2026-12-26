@@ -191,6 +191,61 @@ export function decodePacket(data) {
   return { time, transforms };
 }
 
+// --- What changed inside of a value ----------------------------------------------------------------
+
+const isList = Array.isArray;
+const has = (inside, step) =>
+  isList(inside)
+    ? Number.isInteger(step) && step >= 0 && step < inside.length
+    : typeof inside === 'object' && inside !== null && Object.hasOwn(inside, step);
+
+/** Not an assignment, because that means something else for `__proto__`. */
+const put = (inside, key, value) =>
+  Object.defineProperty(inside, key, {
+    ...{ value, writable: true, enumerable: true, configurable: true },
+  });
+
+/** Keys are in the order in which servers write them, so that all games have the same one. */
+function add(fields, key, value) {
+  const later = Object.keys(fields).filter((other) => other > key);
+  put(fields, key, value);
+  for (const other of later) {
+    const kept = fields[other];
+    delete fields[other];
+    put(fields, other, kept);
+  }
+}
+
+/**
+ * Does the edits of a server to the list or object that they were made for. `changes.rs` makes them, and says
+ * what they are. Throws if they were made for another one, and then it is of no use anymore.
+ */
+export function applyChanges(value, edits) {
+  const check = (fits) => {
+    if (!fits) throw new Error('The changes do not fit to the value.');
+  };
+  const find = (path) =>
+    path.reduce((inside, step) => (check(has(inside, step)), inside[step]), value);
+  for (const [path, ...rest] of edits) {
+    if (rest.length > 1) {
+      const [at, count, ...items] = rest;
+      const list = find(path);
+      check(isList(list) && at + count <= list.length);
+      // Not as arguments of one `splice`, which takes only so many.
+      const others = list.splice(at).slice(count);
+      for (const item of [...items, ...others]) list.push(item);
+      continue;
+    }
+    const key = path.at(-1);
+    const inside = find(path.slice(0, -1));
+    const isThere = has(inside, key);
+    check(isThere || (rest.length === 1 && typeof key === 'string' && !isList(inside)));
+    if (rest.length === 0) delete inside[key];
+    else if (isThere) put(inside, key, rest[0]);
+    else add(inside, key, rest[0]);
+  }
+}
+
 /**
  * The messages in a `PACKED`. The browser unpacks them next to the game, which goes on meanwhile.
  * @param {Uint8Array} packed
