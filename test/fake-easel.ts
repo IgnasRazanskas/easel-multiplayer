@@ -83,9 +83,11 @@ export class FakeEasel {
   });
   /** The names of the scripts with rules that the game has. */
   rules: string[] = [];
+  /** What is in them once they are one file. */
+  code = 'code';
   readonly bundle = vi.fn((_: ScriptBundleOptions): Promise<ScriptBundle> => {
     const scripts = this.rules.map((name) => ({ name, path: `src/scripts/${name}.ts` }));
-    return Promise.resolve({ code: 'code', map: 'map', file: '/bundles/easel-net.js', scripts });
+    return Promise.resolve({ code: this.code, map: 'map', file: '/bundles/easel-net.js', scripts });
   });
   readonly download = vi.fn((_: DownloadOptions) => Promise.resolve('/downloads/1'));
   /** Makes files of this package, as its developers have them. */

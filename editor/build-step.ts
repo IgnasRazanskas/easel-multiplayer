@@ -1,3 +1,4 @@
+import { checkScenes } from './build-scenes';
 import { buildServer, platformOf, systemsOf, type Platform } from './build-server';
 import type { Added, BuildStart, BuiltGame, Easel, ScriptBundle } from './easel';
 import { prepareMovement } from './movement';
@@ -92,7 +93,8 @@ export function addBuildSteps(
         // Names are found in settings with a mistake too.
         await readSettings(easel).catch(tell);
         const crates = await packages.crates().catch((error: Error) => (tell(error), []));
-        return textsOfServer(easel, crates);
+        const { json, rust } = await readServer(easel, crates);
+        return [...new Set([...json.flatMap(textsInJson), ...rust.flatMap(textsInRust)])];
       },
       run: async (built) => `For ${listed((await writeServer(server, built, true)).systems)}`,
     }),
@@ -120,6 +122,8 @@ async function makeServer(
   const onBuild = (): void => progress('Predicted Movement');
   await prepareMovement(easel, packages, { signal, onBuild });
   const rules = await bundleRules(easel, 'build');
+  const { json, rust } = await readServer(easel, kind === 'rust' ? await packages.crates() : []);
+  checkScenes(easel, start, [rules?.code ?? '', ...json, ...rust].join('\n'));
   const made = await (kind === 'rust'
     ? compile(easel, platform, start, rules, wanted !== undefined)
     : collect(easel, start, rules, 'steamApp' in settings, wanted ? [wanted] : READY_FOR));
@@ -217,18 +221,21 @@ function checkScene(
   );
 }
 
-/** The server spawns prefabs that the games of the players load, so these texts can name files. */
-async function textsOfServer({ files }: Parts, crates: readonly string[]): Promise<string[]> {
-  const texts: string[] = [];
+/**
+ * The settings of the server and its code in Rust. What it spawns, the games of the players load too, so the
+ * texts in there can name files.
+ */
+async function readServer({ files }: Parts, crates: readonly string[]) {
+  const [json, rust]: [string[], string[]] = [[], []];
   for (const { path } of await files.list(SERVER, { deep: false })) {
-    if (path.endsWith('.json')) texts.push(...textsInJson(await files.readText(path)));
+    if (path.endsWith('.json')) json.push(await files.readText(path));
   }
   for (const folder of [SERVER, ...crates.map((crate) => `${CRATES}/${crate}`)]) {
     for (const { path } of await files.list(`${folder}/src`)) {
-      if (path.endsWith('.rs')) texts.push(...textsInRust(await files.readText(path)));
+      if (path.endsWith('.rs')) rust.push(await files.readText(path));
     }
   }
-  return [...new Set(texts)];
+  return { json, rust };
 }
 
 /** Those in quotes and the words in them, also of a file with comments or a mistake. */

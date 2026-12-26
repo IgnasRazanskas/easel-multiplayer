@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { Platform } from '../editor/build-server';
 import { addBuildSteps, textsInJson, textsInRust } from '../editor/build-step';
@@ -264,6 +265,44 @@ it('checks the settings before it builds anything', async () => {
   expect(fake.run).not.toHaveBeenCalled();
   fake.project.set('server/server.json', '{}');
   expect((await build()).details).toBe('For Windows and Linux');
+});
+
+it('stops without a scene that the server names, and warns if it may go to others', async () => {
+  const [arena, secret] = ['scenes/Arena.scene.json', 'scenes/Secret.scene.json'];
+  for (const path of ['scenes/Main.scene.json', arena, secret]) {
+    fake.project.set(`public/${path}`, '{}');
+  }
+  fake.rules = ['Match'];
+  // What the package itself brings is no reason for anything.
+  const own = readFileSync('rules/runtime.js', 'utf8');
+  const says = async (code: string, changes: Partial<BuildStart> = {}): Promise<string[]> => {
+    warnings = [];
+    fake.code = own + code;
+    await build(changes);
+    return warnings.filter((text) => text.includes('scene'));
+  };
+  expect(await says('')).toEqual([]);
+  expect(await says(`/** Like "${arena}". */ network.loadScene(this.app.network.scene);`)).toEqual(
+    [],
+  );
+  const all = { scenes: ['scenes/Main.scene.json', arena] };
+  expect(await says(`network.loadScene('${arena}');`, all)).toEqual([]);
+  expect(await says('network.loadScene(this.next);', all)).toEqual([
+    expect.stringContaining(`are not in the build: ${secret}. Include those`),
+  ]);
+
+  fake.run.mockClear();
+  const message = `The server can go to ${arena}, which is not in the build.`;
+  await expect(says(`const ROUNDS = ["${arena}"];`)).rejects.toThrow(message);
+  expect(fake.run).not.toHaveBeenCalled();
+
+  const main = (code: string) => fake.project.set('server/src/main.rs', code);
+  main(`// world.load_scene("${arena}")`);
+  expect(await says('')).toEqual([]);
+  main('world.load_scene(&next)?;');
+  expect(await says('')).toEqual([expect.stringContaining(`${arena}, ${secret}`)]);
+  main(`world.load_scene("${arena}")?;`);
+  await expect(says('')).rejects.toThrow(message);
 });
 
 /** What the step says about the files of the game while the user has it off. */

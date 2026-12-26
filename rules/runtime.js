@@ -188,7 +188,7 @@ export class Rules {
   loadScene(path) {
     if (typeof path !== 'string' || !path.endsWith('.scene.json')) {
       throw new Error(
-        'loadScene needs the path of a scene below public/, such as "scenes/Arena.scene.json".',
+        'loadScene needs the path of a scene below public/, such as scenes/Arena.scene.json.',
       );
     }
     // A script that ends with the scene does not decide what comes next.

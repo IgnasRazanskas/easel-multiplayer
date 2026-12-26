@@ -449,8 +449,7 @@ Players start at the objects with the tag `spawn-point` in turn, turned like the
 **Build Game** in the editor makes the finished server together with the game, in a folder of its own,
 `build/server` by default. If the project has a server, the window has a switch and a **Destination** for
 it, **Multiplayer server**. Turn the switch off to build only the game, for example because the server did not
-change, or because [players host](#hosting-in-the-game) and you run no server. With the switch on, the `scene` of `server/server.json` has to be one of the checked scenes. That folder is all it needs, without a graphics
-card, Node.js or the PlayCanvas engine:
+change, or because [players host](#hosting-in-the-game) and you run no server. That folder is all it needs, without a graphics card, Node.js or the PlayCanvas engine:
 
 ```text
 game-server.exe         The program for Windows
@@ -461,6 +460,14 @@ scripts.js.map          Which line of which script each is, for messages about m
 public/                 The scenes, prefabs and collider meshes of the built game
 easel-build.json        So that Easel may build into it again. The server does not need it
 ```
+
+Server and game have the scenes that are checked in the window. So with the switch of the server or of [**Hosting by players**](#hosting-in-the-game) on:
+
+- The build stops if the `scene` of `server/server.json` is unchecked, or a scene that rules, files in `server/` or Rust code name, such as
+  `loadScene('scenes/Arena.scene.json')`. Only a complete path in quotes counts, wherever it is in the code.
+- It warns if rules [go to a scene](scripts.md#another-scene) by another way, such as `loadScene(this.next)` with an attribute, and other scenes are unchecked.
+  It then lists those. Include the ones that rules go to: a server cannot go to a scene that it does not have.
+- With both switches off, nothing looks for this. Include the scenes of the rules yourself, also for a game that is only played alone.
 
 Copy the folder to where the server should run and start the program in it. Change `listen` and the
 like in `server/server.json` of the project, or with options: each build replaces the folder. Build the
