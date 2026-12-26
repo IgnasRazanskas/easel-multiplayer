@@ -160,7 +160,9 @@ fn join(server: &mut Server, network: &MemoryNetwork, name: &str) -> (Client, Ve
     let mut client = Client::new(Box::new(network.connect()), name, Value::Null);
     client.poll();
     server.tick();
-    let events = client.poll();
+    let mut events = client.poll();
+    server.tick(); // it has the scene now
+    events.extend(client.poll());
     (client, events)
 }
 

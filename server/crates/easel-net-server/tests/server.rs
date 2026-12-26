@@ -159,7 +159,9 @@ fn join(server: &mut Server, network: &MemoryNetwork, name: &str) -> (Client, Ve
     let mut client = Client::new(Box::new(network.connect()), name, Value::Null);
     client.poll();
     server.tick();
-    let events = client.poll();
+    let mut events = client.poll();
+    server.tick(); // it has the scene now
+    events.extend(client.poll());
     (client, events)
 }
 
@@ -168,9 +170,14 @@ fn hello(name: &str) -> Vec<u8> {
     encode(&json!({ "t": "hello", "version": PROTOCOL_VERSION, "name": name }))
 }
 
+/// The next one, when it has the scene.
+fn entered(turn: u32) -> Vec<u8> {
+    encode(&json!({ "t": "entered", "turn": turn }))
+}
+
 fn is_ready(event: &ClientEvent) -> bool {
     matches!(event, ClientEvent::Received(packet)
-        if matches!(decode(packet), Ok(Packet::Message(ServerMessage::Ready))))
+        if matches!(decode(packet), Ok(Packet::Message(ServerMessage::Ready { .. }))))
 }
 
 fn ticks(server: &mut Server, count: usize) {
@@ -395,9 +402,12 @@ fn packs_what_is_there_while_the_game_goes_on() {
     let (mut server, network) = project.server();
     let mut game = network.connect();
     game.send(Channel::Reliable, &hello("Ada"));
+    game.send(Channel::Reliable, &entered(0));
     let mut client = Client::new(Box::new(network.connect()), "Bob", Value::Null);
     client.poll();
-    ticks(&mut server, 2); // each of them has their turn
+    server.tick();
+    client.poll();
+    server.tick(); // each of them has their turn
     // While that is packed, or after it.
     let (first, second) = (server.world().objects()[0], server.world().objects()[1]);
     server.world_mut().set_var(first, "health", 5);
@@ -439,6 +449,7 @@ fn lets_objects_at_rest_take_turns() {
     let (mut server, network) = project.server();
     let mut game = network.connect();
     game.send(Channel::Reliable, &hello("Ada"));
+    game.send(Channel::Reliable, &entered(0));
     ticks(&mut server, 60);
     // Those that are there are packed on another thread.
     let mut events = Vec::new();
@@ -557,12 +568,13 @@ fn says_which_objects_of_the_scene_are_gone() {
         server.world_mut().despawn(gone);
         let mut bob = network.connect();
         bob.send(Channel::Reliable, &hello("Bob"));
+        bob.send(Channel::Reliable, &entered(0));
         server.tick();
         let mut events = Vec::new();
         bob.poll(&mut events);
         let gone = events.iter().find_map(|event| match event {
             ClientEvent::Received(packet) => match decode(packet) {
-                Ok(Packet::Message(ServerMessage::Welcome { gone, .. })) => Some(gone),
+                Ok(Packet::Message(ServerMessage::Ready { gone })) => Some(gone),
                 _ => None,
             },
             _ => None,

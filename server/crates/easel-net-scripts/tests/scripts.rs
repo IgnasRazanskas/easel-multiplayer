@@ -144,6 +144,7 @@ fn tells_scripts_of_players_and_their_calls() {
     take(&mut game, chair, &mut seen);
     let (id, name, data) = (1, "Ada".to_string(), json!({ "color": "red" }));
     game.add_player(PlayerInfo { id, name, data });
+    game.enter(1);
     game.joined(1);
     let told = take(&mut game, chair, &mut seen);
     let ada = json!([{ "id": 1, "name": "Ada", "data": { "color": "red" } }]);
@@ -195,6 +196,7 @@ fn lets_scripts_say_where_a_player_looks_from() {
         name: "Ada".to_string(),
         data: Value::Null,
     });
+    game.enter(1);
     game.joined(1); // which gives them the chair
     let bag = Spawn::new("prefabs/Bag.prefab.json").at([100.0, 0.0, 0.0]);
     let bag = game.world_mut().spawn(bag).unwrap();

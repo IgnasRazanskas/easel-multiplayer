@@ -32,22 +32,16 @@ struct Connection {
     waiting: Option<Vec<Vec<u8>>>,
 }
 
-/// What somebody says who wants to join.
-struct Hello {
-    link: Link,
-    version: u32,
-    name: String,
-    data: Value,
-}
-
 /// One running game. It does nothing between calls of [`Server::tick`].
 pub struct Server {
     simulation: Simulation,
     transports: Vec<Box<dyn ServerTransport>>,
     connections: HashMap<Link, Connection>,
     links: BTreeMap<PlayerId, Link>,
-    /// Those who want to join, the first at the front.
-    arriving: VecDeque<Hello>,
+    /// Those whose games have the scene and wait to hear what is in it, the first at the front.
+    arriving: VecDeque<PlayerId>,
+    /// How often the scene changed.
+    turn: u32,
     packer: Packer<Link>,
     last_player: PlayerId,
     max_players: usize,
@@ -67,6 +61,7 @@ impl Server {
             connections: HashMap::new(),
             links: BTreeMap::new(),
             arriving: VecDeque::new(),
+            turn: 0,
             packer: Packer::new(),
             last_player: 0,
             max_players: config.max_players,
@@ -171,11 +166,8 @@ impl Server {
             }
         }
         // Only one in each tick, because a copy of thousands of objects takes a while too.
-        if let Some(hello) = self.arriving.pop_front() {
-            let link = hello.link;
-            if let Err(reason) = self.join(hello) {
-                self.reject(link, &reason);
-            }
+        if let Some(player) = self.arriving.pop_front() {
+            self.enter(player);
         }
         let is_late = |c: &Connection| c.player.is_none() && c.since.elapsed() > HELLO_TIME;
         let late = self.connections.iter().filter(|(_, c)| is_late(c));
@@ -190,50 +182,46 @@ impl Server {
             return; // it was rejected already
         };
         // Broken packets are ignored: only a broken or modified game sends them.
-        let message = match (decode::<ClientMessage>(packet), connection.player) {
-            (Ok(Packet::Message(message)), _) => message,
-            (Ok(Packet::Transforms { transforms, .. }), Some(player)) => {
-                return self.simulation.receive_transforms(player, &transforms);
-            }
-            (Ok(Packet::Inputs(inputs)), Some(player)) => {
-                return self.simulation.receive_inputs(player, inputs);
-            }
-            _ => return,
-        };
-        match (message, connection.player) {
-            (
-                ClientMessage::Hello {
+        let (packet, player) = match (decode::<ClientMessage>(packet), connection.player) {
+            (Ok(packet), Some(player)) => (packet, player),
+            (Ok(Packet::Message(message)), None) => {
+                if let ClientMessage::Hello {
                     version,
                     name,
                     data,
-                },
-                None,
-            ) => self.arriving.push_back(Hello {
-                link,
-                version,
-                name,
-                data,
-            }),
-            (ClientMessage::Ping { time }, Some(_)) => {
+                } = message
+                {
+                    if let Err(reason) = self.join(link, version, &name, data) {
+                        self.reject(link, &reason);
+                    }
+                }
+                return;
+            }
+            _ => return,
+        };
+        match packet {
+            Packet::Message(ClientMessage::Ping { time }) => {
                 let server = self.world().time();
                 self.send(link, &encode_quick(&ServerMessage::Pong { time, server }));
             }
-            (message, Some(player)) => self.simulation.receive(player, message),
+            Packet::Message(ClientMessage::Entered { turn }) => {
+                if turn == self.turn && !self.arriving.contains(&player) {
+                    self.arriving.push_back(player);
+                }
+            }
+            // What it says before it has the scene can be about another one.
+            _ if self.world().player(player).is_none() => {}
+            Packet::Message(message) => self.simulation.receive(player, message),
+            Packet::Transforms { transforms, .. } => {
+                self.simulation.receive_transforms(player, &transforms);
+            }
+            Packet::Inputs(inputs) => self.simulation.receive_inputs(player, inputs),
             _ => {}
         }
     }
 
-    fn join(&mut self, hello: Hello) -> Result<(), String> {
-        let Hello {
-            link,
-            version,
-            name,
-            data,
-        } = hello;
-        // They may have left since, or said hello twice.
-        if self.connections.get(&link).map_or(true, |c| c.player.is_some()) {
-            return Ok(());
-        }
+    /// Lets somebody in, whose game loads the scene then.
+    fn join(&mut self, link: Link, version: u32, name: &str, data: Value) -> Result<(), String> {
         if version != PROTOCOL_VERSION {
             return Err(format!(
                 "The game speaks version {version} of the network protocol, and the server version {PROTOCOL_VERSION}."
@@ -251,8 +239,6 @@ impl Server {
         };
         self.simulation.accept(&name, &data)?;
 
-        // The others first hear what was before, which the new player gets as it is now.
-        self.flush();
         self.last_player += 1;
         let player = self.last_player;
         println!("{name} joined as player {player}");
@@ -268,12 +254,36 @@ impl Server {
             send_rate: self.send_rate,
             precision: self.world().precision().metres(),
             scene: self.world().scene().to_string(),
+            turn: self.turn,
             time: self.world().time(),
-            players: self.world().players().cloned().collect(),
+            players: self.everyone(),
             packages: self.simulation.packages(),
-            gone: self.simulation.gone(),
         };
         self.send(link, &encode(&welcome));
+        if let Some(connection) = self.connections.get_mut(&link) {
+            connection.player = Some(player);
+        }
+        self.links.insert(player, link);
+        Ok(())
+    }
+
+    /// Those in the scene, and those who load it.
+    fn everyone(&self) -> Vec<PlayerInfo> {
+        let world = self.world();
+        world.players().chain(world.loading()).cloned().collect()
+    }
+
+    /// Tells a player what is in the scene, and the scene of the player.
+    fn enter(&mut self, player: PlayerId) {
+        let Some(&link) = self.links.get(&player) else {
+            return; // they left since
+        };
+        if self.world().player(player).is_some() {
+            return; // it said so twice
+        }
+        // The others first hear what was before, which the new player gets as it is now.
+        self.flush();
+        self.simulation.enter(player);
         let has_views = self.simulation.has_views();
         let messages = if has_views {
             // What is near follows from where code puts them.
@@ -284,17 +294,13 @@ impl Server {
             self.simulation.spawn_messages()
         };
         self.send_all(link, messages);
-        if let Some(connection) = self.connections.get_mut(&link) {
-            connection.player = Some(player);
-        }
-        self.links.insert(player, link);
         if !has_views {
             self.simulation.joined(player);
             self.simulation.send_vars();
         }
         self.flush();
-        self.send(link, &encode(&ServerMessage::Ready));
-        Ok(())
+        let gone = self.simulation.gone();
+        self.send(link, &encode(&ServerMessage::Ready { gone }));
     }
 
     /// Sends what was packed on the side, and what had to wait for it since.
@@ -371,6 +377,9 @@ impl Server {
         for (audience, message) in self.simulation.take_messages() {
             let packet = encode(&message);
             for (&player, &link) in self.links.iter().filter(|(&player, _)| audience.has(player)) {
+                if !self.simulation.is_heard_by(player, &message) {
+                    continue;
+                }
                 let own;
                 let packet = match self.simulation.hears(player, &message) {
                     Hears::Everything => &packet,
@@ -397,9 +406,12 @@ impl Server {
     fn send_transforms(&mut self) {
         let time = self.world().time();
         let precision = self.world().precision();
+        let is_here = |player: &PlayerId| self.world().player(*player).is_some();
+        let links = self.links.iter().filter(|(player, _)| is_here(player));
+        let links: Vec<(PlayerId, Link)> = links.map(|(&player, &link)| (player, link)).collect();
         if self.simulation.has_views() {
             let moved = self.simulation.take_transforms();
-            for (&player, &link) in &self.links {
+            for (player, link) in links {
                 let near = moved.iter().filter(|(from, transform)| {
                     *from != player && self.simulation.knows(player, transform.id)
                 });
@@ -417,7 +429,7 @@ impl Server {
             .partition(|&(from, _)| from == 0);
         let own: Vec<Transform> = own.into_iter().map(|(_, transform)| transform).collect();
         let own = encode_transforms(time, precision, &own);
-        for (&player, &link) in &self.links {
+        for (player, link) in links {
             // Who moves an object knows best where it is.
             let others = by_players.iter().filter(|&&(from, _)| from != player);
             let others: Vec<Transform> = others.map(|&(_, transform)| transform).collect();

@@ -230,6 +230,8 @@ pub struct World {
     precision: Precision,
     objects: BTreeMap<ObjectId, Object>,
     players: BTreeMap<PlayerId, PlayerInfo>,
+    /// Those whose games still load the scene. They only hear of other players.
+    loading: BTreeMap<PlayerId, PlayerInfo>,
     /// Only there with a view distance.
     views: Option<Views>,
     /// The ids of the objects of the scene that are not in the game anymore.
@@ -265,6 +267,7 @@ impl World {
             precision: Precision::of(config.precision),
             objects: BTreeMap::new(),
             players: BTreeMap::new(),
+            loading: BTreeMap::new(),
             views: Views::new(config.view_distance),
             gone: Vec::new(),
             spawn_points: Vec::new(),
@@ -310,10 +313,17 @@ impl World {
         &self.scene
     }
 
+    /// Those who are in the scene.
     pub fn players(&self) -> impl Iterator<Item = &PlayerInfo> {
         self.players.values()
     }
 
+    /// Those who are connected, but whose games still load the scene.
+    pub fn loading(&self) -> impl Iterator<Item = &PlayerInfo> {
+        self.loading.values()
+    }
+
+    /// Somebody who is in the scene.
     pub fn player(&self, player: PlayerId) -> Option<&PlayerInfo> {
         self.players.get(&player)
     }
@@ -972,6 +982,7 @@ impl World {
         data.map(|object| ServerMessage::Spawn { object }).collect()
     }
 
+    /// Adds a player who does not have the scene yet.
     pub(crate) fn add_player(&mut self, player: PlayerInfo) {
         self.outbox.push((
             Audience::Except(player.id),
@@ -979,10 +990,18 @@ impl World {
                 player: player.clone(),
             },
         ));
+        self.loading.insert(player.id, player);
+    }
+
+    /// The player has the scene now.
+    pub(crate) fn enter(&mut self, player: PlayerId) {
+        let Some(info) = self.loading.remove(&player) else {
+            return;
+        };
         if let Some(views) = &mut self.views {
-            views.add(player.id);
+            views.add(player);
         }
-        self.players.insert(player.id, player);
+        self.players.insert(player, info);
     }
 
     /// Prefabs of the player go away, and objects of the scene are nobody's again.
@@ -995,6 +1014,7 @@ impl World {
             }
         }
         self.players.remove(&player);
+        self.loading.remove(&player);
         if let Some(views) = &mut self.views {
             views.remove(player);
         }

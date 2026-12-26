@@ -5,7 +5,7 @@
  * The first byte is the kind of the packet, which also says how it travels: `MESSAGE` and `PACKED`
  * arrive, and in order. The others may get lost, because a newer one follows soon.
  */
-export const PROTOCOL_VERSION = 2;
+export const PROTOCOL_VERSION = 3;
 export const MESSAGE = 1;
 export const TRANSFORMS = 2;
 export const QUICK = 3;

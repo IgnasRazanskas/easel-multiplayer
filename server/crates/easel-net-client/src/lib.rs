@@ -193,17 +193,20 @@ impl Client {
                 player,
                 players,
                 precision,
+                turn,
                 ..
             } => {
                 self.player = player;
                 self.precision = Precision::of(precision);
                 self.players = players.into_iter().map(|p| (p.id, p)).collect();
+                // There is nothing to load for one that shows nothing.
+                self.send(&encode(&ClientMessage::Entered { turn }));
             }
             ServerMessage::Reject { reason } => {
                 self.is_ready = false;
                 events.push(Event::Disconnected(reason));
             }
-            ServerMessage::Ready => {
+            ServerMessage::Ready { .. } => {
                 self.is_ready = true;
                 events.push(Event::Ready);
             }

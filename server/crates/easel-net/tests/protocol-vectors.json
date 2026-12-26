@@ -1,38 +1,42 @@
 {
-  "version": 2,
+  "version": 3,
   "client": [
-    { "t": "hello", "version": 2, "name": "Ada", "data": { "color": "red" } },
+    { "t": "hello", "version": 3, "name": "Ada", "data": { "color": "red" } },
     { "t": "rpc", "id": 7, "name": "fire", "args": [1, 2], "to": "server" },
     { "t": "vars", "id": 7, "vars": { "health": 90 } },
     { "t": "input", "id": 7, "seq": 3, "data": { "x": 1.5 } },
-    { "t": "ping", "time": 12.5 }
+    { "t": "ping", "time": 12.5 },
+    { "t": "entered", "turn": 2 }
   ],
   "server": [
     {
       "t": "welcome",
-      "version": 2,
+      "version": 3,
       "player": 1,
       "tickRate": 60,
       "sendRate": 20,
       "precision": 0.00048828125,
       "scene": "scenes/Main.scene.json",
+      "turn": 2,
       "time": 4.5,
       "players": [{ "id": 1, "name": "Ada", "data": null }]
     },
     {
       "t": "welcome",
-      "version": 2,
+      "version": 3,
       "player": 2,
       "tickRate": 60,
       "sendRate": 20,
       "precision": 0.00048828125,
       "scene": "scenes/Main.scene.json",
+      "turn": 2,
       "time": 4.5,
       "players": [],
       "packages": ["inventory"]
     },
     { "t": "reject", "reason": "The game is full." },
     { "t": "ready" },
+    { "t": "ready", "gone": ["crate-2"] },
     { "t": "join", "player": { "id": 2, "name": "Bob", "data": null } },
     { "t": "leave", "player": 2 },
     {

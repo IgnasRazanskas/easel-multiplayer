@@ -125,10 +125,22 @@ impl Simulation {
         self.game.accept(&self.world, name, data)
     }
 
-    /// Adds a player, whom the others hear about. Send them [`Simulation::spawn_messages`], and then
-    /// call [`Simulation::joined`].
+    /// Adds a player, whom the others hear about. Until their game has the scene, that is all.
     pub fn add_player(&mut self, player: PlayerInfo) {
         self.world.add_player(player);
+    }
+
+    /// The game of a player has the scene. Send it [`Simulation::spawn_messages`], and then call
+    /// [`Simulation::joined`].
+    pub fn enter(&mut self, player: PlayerId) {
+        self.world.enter(player);
+    }
+
+    /// Whether a player gets a message for its audience. While they load the scene, they only hear of other players.
+    pub fn is_heard_by(&self, player: PlayerId, message: &ServerMessage) -> bool {
+        let is_about_players =
+            matches!(message, ServerMessage::Join { .. } | ServerMessage::Leave { .. });
+        is_about_players || self.world.player(player).is_some()
     }
 
     /// All that a new player has to know.
@@ -146,10 +158,13 @@ impl Simulation {
 
     /// Takes away a player with what is theirs.
     pub fn leave(&mut self, player: PlayerId) {
-        self.with_systems(None, |system, world| system.left(world, player));
-        self.with_scripts(|scripts, world| scripts.left(world, player));
-        self.game.left(&mut self.world, player);
-        self.dispatch();
+        // Game code never heard of one who was not in the scene yet.
+        if self.world.player(player).is_some() {
+            self.with_systems(None, |system, world| system.left(world, player));
+            self.with_scripts(|scripts, world| scripts.left(world, player));
+            self.game.left(&mut self.world, player);
+            self.dispatch();
+        }
         self.world.remove_player(player);
         self.dispatch();
     }
@@ -168,7 +183,9 @@ impl Simulation {
             ClientMessage::Input { id, seq, data } => {
                 self.world.receive_input(player, id, seq, data);
             }
-            ClientMessage::Hello { .. } | ClientMessage::Ping { .. } => {}
+            ClientMessage::Hello { .. }
+            | ClientMessage::Ping { .. }
+            | ClientMessage::Entered { .. } => {}
         }
     }
 

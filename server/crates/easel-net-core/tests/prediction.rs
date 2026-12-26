@@ -97,6 +97,7 @@ impl Test {
             name: "Ada".to_string(),
             data: Value::Null,
         });
+        server.enter(1);
         server.joined(1);
         let own = server.world().objects_of(1)[0];
         server.world_mut().teleport(own, at, [0.0, 0.0, 0.0, 1.0]);
@@ -354,6 +355,7 @@ fn predicted_players_push_each_other_apart_and_are_no_walls() {
         name: "Bob".to_string(),
         data: Value::Null,
     });
+    test.server.enter(2);
     test.server.joined(2);
     let other = test.server.world().objects_of(2)[0];
     let at = [0.0, 1.2, 0.0];

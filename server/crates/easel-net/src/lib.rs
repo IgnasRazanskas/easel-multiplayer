@@ -24,7 +24,7 @@ pub use transport::{
 };
 
 /// Both sides have to speak the same version.
-pub const PROTOCOL_VERSION: u32 = 2;
+pub const PROTOCOL_VERSION: u32 = 3;
 
 /// Names a player. 0 is the server.
 pub type PlayerId = u32;

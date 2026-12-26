@@ -992,18 +992,21 @@ class SpawnRecord {
 
 /** What to do with each message of the server. Newer servers can send others, which are ignored. */
 const HANDLERS = {
-  welcome(network, { player, sendRate, precision, scene, time, players, packages = [], gone }) {
+  welcome(network, { player, sendRate, precision, scene, turn, time, players, packages = [] }) {
     network.playerId = player;
     network.scene = scene;
     network.serverPackages = packages;
-    network.gone = gone ? new Set(gone) : null;
     network.sendInterval = 1 / sendRate;
     network.precision = precision;
     network.offset = time - network.now();
     network.players = new Map(players.map((other) => [other.id, other]));
+    network.send({ t: 'entered', turn });
   },
   reject: (network, { reason }) => network.end(reason),
-  ready: (network) => void network.ready(),
+  ready(network, { gone }) {
+    network.gone = gone ? new Set(gone) : null;
+    void network.ready();
+  },
   join(network, { player }) {
     network.players.set(player.id, player);
     network.fire('playerjoin', player);

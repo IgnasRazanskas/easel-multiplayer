@@ -152,7 +152,7 @@ impl Behaviour for Player {
 | `start(world)`                 | The scene is there, and nobody has joined                                        |
 | `tick(world, dt)`              | 60 times a second, before physics                                                |
 | `accept(world, name, data)`    | Someone wants to join. An error keeps them out, and is what `connect` fails with |
-| `joined(world, player)`        | A player is in. By default this spawns their `playerPrefab`                      |
+| `joined(world, player)`        | The game of a player has the scene. By default this spawns their `playerPrefab`  |
 | `left(world, player)`          | A player is about to go, along with the prefabs they own                         |
 | `rpc(world, from, name, args)` | A script called `app.network.call(name, args)`                                   |
 
@@ -196,7 +196,7 @@ such as `health: i64` in `Player`, decide with that, and only use `set_var` to s
 | `velocity(id)`, `set_velocity(…)`, `apply_impulse(…)`                                             | For a Dynamic Rigidbody                                                                                                                                                                |
 | `move_character(id, delta)`, `jump(id, speed)`, `is_grounded(id)`                                 | For a Character Controller, like in scripts (page `physics`)                                                                                                                           |
 | `raycast(origin, direction, max_distance, exclude)`                                               | The nearest thing hit: `object` (0 for scenery), `distance`, `point`, `normal`                                                                                                         |
-| `players()`, `player(id)`, `kick(player, reason)`                                                 | Players with `id`, `name` and `data`                                                                                                                                                   |
+| `players()`, `player(id)`, `loading()`, `kick(player, reason)`                                    | Players with `id`, `name` and `data`. Those of `loading()` are connected, and their games still load the scene                                                                         |
 | `set_view(player, View::Object(id))`                                                              | Where a player looks from, if the game only sends [what is near](multiplayer.md#only-what-is-near). Also `View::Place(position)`, and `View::Own` for their own object as at the start |
 | `time()`, `scene()`                                                                               | Seconds since the server started, and the path of the scene                                                                                                                            |
 

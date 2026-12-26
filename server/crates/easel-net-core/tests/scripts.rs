@@ -94,6 +94,7 @@ fn game() -> (Simulation, Arc<Mutex<Vec<String>>>) {
         name: "Ada".into(),
         data: Value::Null,
     });
+    game.enter(1);
     game.joined(1);
     (game, heard)
 }

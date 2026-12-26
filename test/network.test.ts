@@ -268,7 +268,7 @@ it('joins, and tells scripts who owns a spawned prefab before they start', async
     t: 'join',
     player: { id: 2, name: 'Bob', data: null },
   });
-  expect(socket.sent[0]).toEqual({ t: 'hello', version: 2, name: 'Player', data: null });
+  expect(socket.sent[0]).toEqual({ t: 'hello', version: 3, name: 'Player', data: null });
   expect(onConnected).toHaveBeenCalledOnce();
   expect(network.playerId).toBe(1);
   expect([...network.players.keys()]).toEqual([1, 2]);
@@ -490,10 +490,10 @@ it('tells what is far away from what is gone', async () => {
   socket.open();
   const { object: own } = playerOf(7, 2) as { object: Message };
   socket.say(
-    { ...welcome, gone: ['Rock'] },
+    welcome,
     spawned(1, { scene: 'Near', vars: { color: 'red' } }),
     { t: 'spawn', object: { ...own, isNew: true } },
-    { t: 'ready' },
+    { t: 'ready', gone: ['Rock'] },
   );
   await joined;
   expect(heard.splice(0)).toEqual(['spawn Near', 'spawn Player', 'far Tree']);

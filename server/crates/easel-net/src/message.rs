@@ -97,6 +97,12 @@ pub enum ClientMessage {
     Ping {
         time: f64,
     },
+    /// The game has the scene, and wants to hear what is in it now. Until then it hears of nothing there, and
+    /// nothing else that it sends counts.
+    Entered {
+        /// As the server gave it with the scene.
+        turn: u32,
+    },
 }
 
 /// What a server sends.
@@ -110,23 +116,27 @@ pub enum ServerMessage {
         send_rate: u32,
         /// How exactly positions are sent, in metres.
         precision: f32,
+        /// What to load before [`ClientMessage::Entered`].
         scene: String,
+        /// How often the server changed the scene before this one.
+        turn: u32,
         time: f64,
         players: Vec<PlayerInfo>,
         /// The packages that have code on the server. Only that code sets their variables.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         packages: Vec<String>,
-        /// If the game only hears of what is near its player: the ids of the objects of the scene that are not
-        /// in the game anymore. All others that it does not hear of are far away.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        gone: Option<Vec<String>>,
     },
     /// The game cannot join, or has to leave. The connection closes after it.
     Reject {
         reason: String,
     },
-    /// Everything that was there when the game joined has been sent.
-    Ready,
+    /// Everything that was there when the game entered the scene has been sent.
+    Ready {
+        /// If the game only hears of what is near its player: the ids of the objects of the scene that are not
+        /// in the game anymore. All others that it does not hear of are far away.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        gone: Option<Vec<String>>,
+    },
     Join {
         player: PlayerInfo,
     },
