@@ -525,6 +525,8 @@ export class Network extends EventHandler {
     this.unpacking = null;
     this.connection = null;
     this.hosting = null;
+    /** What {@link host} was asked for, and its result, for as long as that lasts. */
+    this.hosted = null;
     this.offset = 0;
     /** Whether the server said yet what time it is, and how far it is. */
     this.isTimed = false;
@@ -591,24 +593,37 @@ export class Network extends EventHandler {
 
   /**
    * Joins a game. Loads the scene of the server if it is not there already, and resolves when everything in it
-   * is.
+   * is. A game that is in there or on its way stays as it is, so a script of a scene can call this each time that
+   * the rules come back to its scene.
    * @param {string} [address] - `ws://` or `wss://` and a host, or the address that a relay such as
    *   Steam gave the host, for example `steam://76561197960287930`. The same code works for all.
    */
   async connect(address = defaultAddress(), options) {
-    this.disconnect();
     // Taken, so that a menu that is shown again later does not join once more.
     this.invite = null;
+    const { connection } = this;
+    if (connection?.url === this.resolve(address)) return connection.joined;
+    this.disconnect();
     return this.open(address, options);
   }
 
   /**
    * Starts a server in the background on this computer, and joins it. It ends with
-   * {@link disconnect} or the game. This needs the companion, see docs/multiplayer.md.
+   * {@link disconnect} or the game. This needs the companion, see docs/multiplayer.md. Like {@link connect}, it
+   * changes nothing if such a server runs already.
    * @returns {Promise<{ address: string, invites: string[] }>} The addresses for others.
    */
   async host({ name, data, lan = false, relay = null, scene, maxPlayers } = {}) {
+    const request = { t: 'host', lan, relay, scene, maxPlayers };
+    const key = JSON.stringify(request);
+    if (this.hosted?.key === key) return this.hosted.result;
     this.disconnect();
+    const result = this.startHosting(request, { name, data });
+    if (this.hosting) this.hosted = { key, result };
+    return result;
+  }
+
+  async startHosting(request, options) {
     this.prediction.stop();
     this.rules.stop();
     this.state = 'connecting';
@@ -616,18 +631,12 @@ export class Network extends EventHandler {
     control.binaryType = 'arraybuffer';
     this.hosting = control;
     try {
-      const { address, invites } = await askCompanion(control, {
-        t: 'host',
-        lan,
-        relay,
-        scene,
-        maxPlayers,
-      });
+      const { address, invites } = await askCompanion(control, request);
       if (this.hosting !== control) throw new Error('Disconnected');
       control.onclose = () => {
         if (this.hosting === control) this.end('The server on this computer stopped.');
       };
-      await this.open(address, { name, data });
+      await this.open(address, options);
       return { address, invites };
     } catch (error) {
       if (this.hosting === control) this.disconnect();
@@ -701,13 +710,14 @@ export class Network extends EventHandler {
   }
 
   open(address, { name = 'Player', data = null } = {}) {
-    return new Promise((resolve, reject) => {
-      const socket = this.openSocket(this.resolve(address));
+    const joined = new Promise((resolve, reject) => {
+      const url = this.resolve(address);
+      const socket = this.openSocket(url);
       socket.binaryType = 'arraybuffer';
       this.prediction.stop();
       this.rules.stop();
       this.state = 'connecting';
-      const connection = { socket, address, resolve, reject };
+      const connection = { socket, address, url, resolve, reject };
       this.connection = connection;
       const isCurrent = () => this.connection === connection;
       this.expectAnswer();
@@ -721,6 +731,8 @@ export class Network extends EventHandler {
         if (isCurrent()) this.end(event?.reason || `The connection to ${address} was closed.`);
       };
     });
+    if (this.connection) this.connection.joined = joined;
+    return joined;
   }
 
   /** Until {@link gotAnswer}. How long the game itself takes to load something does not matter. */
@@ -744,7 +756,8 @@ export class Network extends EventHandler {
 
   end(reason) {
     const { connection, hosting, state } = this;
-    Object.assign(this, { connection: null, hosting: null, state: 'offline', isTimed: false });
+    Object.assign(this, { connection: null, hosting: null, hosted: null });
+    Object.assign(this, { state: 'offline', isTimed: false });
     this.unpacking = null;
     clearTimeout(connection?.timer);
     connection?.socket.close();

@@ -211,6 +211,34 @@ it('goes to another scene with its server, and plays on there', async () => {
   expect([count('Pillar'), idOf('Crate'), count('Player')]).toEqual([1, 21, 0]);
 });
 
+it('stays with its server when a scene connects each time that it starts', async () => {
+  const results: unknown[] = [];
+  app.scripts.add(
+    class Joins extends Script {
+      static override scriptName = 'joins';
+      initialize() {
+        void network.connect('test', { name: 'Ada' }).then((result) => results.push(result));
+      }
+    },
+  );
+  files[MAIN] = [object('Crate', networked, probe, { type: 'script:joins' })];
+  await game.loadScene(MAIN);
+  socketOf().open();
+  socketOf().say(welcome, spawned(3, { scene: 'Crate' }), ready);
+  await settle();
+  expect(results).toEqual([network]);
+  socketOf().say(sceneOf(MAIN, 1), spawned(5, { scene: 'Crate' }), ready);
+  await settle();
+  expect(results).toEqual([network, network]);
+  expect(sockets).toHaveLength(1);
+  expect([network.playerId, idOf('Crate'), count('Crate')]).toEqual([1, 5, 1]);
+  // Somewhere else, or after it left, it does connect.
+  network.connect('ws://other').catch(() => undefined);
+  network.disconnect();
+  network.connect('ws://other').catch(() => undefined);
+  expect(sockets.map(({ url }) => url)).toEqual(['ws://test', 'ws://other', 'ws://other']);
+});
+
 it('only gets to the last of several scenes', async () => {
   let load: (objects: SceneObject[]) => void = () => undefined;
   const objects = files[MAIN] as SceneObject[];

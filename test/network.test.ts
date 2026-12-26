@@ -560,6 +560,9 @@ it('hosts through the companion, which it keeps until it leaves', async () => {
   expect(await hosted).toEqual({ address: 'ws://127.0.0.1:7777', invites });
   expect(network.isHost).toBe(true);
   expect(control!.readyState).toBe(1);
+  // A script of a scene can ask each time that the scene starts.
+  expect(await network.host({ name: 'Ada', lan: true })).toEqual(await hosted);
+  expect(sockets).toHaveLength(2);
   network.disconnect();
   expect(control!.readyState).toBe(3);
 

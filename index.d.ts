@@ -259,8 +259,12 @@ export class Network extends EventHandler {
    * {@link connect}, after which it is null, as it is otherwise.
    */
   invite: string | null;
-  /** Joins a server. Loads its scene, unless that is there already, and resolves when everything in it is. */
+  /**
+   * Joins a server. Loads its scene, unless that is there already, and resolves when everything in it is.
+   * Changes nothing if the game is on this server already, or on its way there.
+   */
   connect(address?: string, options?: JoinOptions): Promise<Network>;
+  /** Changes nothing if the game hosts already with the same options, other than `name` and `data`. */
   host(options?: HostOptions): Promise<HostedGame>;
   disconnect(): void;
   /**
