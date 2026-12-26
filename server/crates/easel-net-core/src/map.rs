@@ -8,8 +8,9 @@
 use crate::loader::{Loader, Planned, Source};
 use crate::movement::{AnyMovement, Path};
 use crate::physics::{
-    array, build_collider, controller_of, direction, point, quat, rotation, vector, STEP,
+    array, build_collider, controller_of, direction, point, quat, rotation, vector,
 };
+use crate::rate::TickRate;
 use crate::scene::{BodyType, Pose};
 use easel_net::math::{
     add, dot, inverse, length, normalize, rotate, scale, sub, turn, Quat, Vec3, NO_ROTATION,
@@ -22,7 +23,7 @@ use rapier3d::parry::query::{DefaultQueryDispatcher, ShapeCastOptions};
 use rapier3d::prelude::*;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
-/// Steps of 1/60 of a second since the server started.
+/// Steps since the server started. [`TickRate`] says how long they are.
 pub type Tick = u32;
 /// Where something is, in the world.
 pub type Place = (Vec3, Quat);
@@ -45,10 +46,6 @@ const MAX_PUSHES: usize = 4;
 const PART_SPEED: f32 = 2.0;
 /// How many metres they have to be in each other for that speed. It is less before.
 const PART_DEPTH: f32 = 0.3;
-
-pub fn seconds(tick: Tick) -> f64 {
-    f64::from(tick) * f64::from(STEP)
-}
 
 /// Where a networked object was, is and will be.
 pub enum Track {
@@ -97,9 +94,9 @@ impl Track {
     }
 
     /// In seconds of the server.
-    fn at_time(&self, time: f64) -> Place {
+    fn at_time(&self, time: f64, rate: TickRate) -> Place {
         match self {
-            Self::Known(_) => self.at((time / f64::from(STEP)) as Tick),
+            Self::Known(_) => self.at((time / f64::from(rate.dt())) as Tick, rate),
             Self::Seen(places) => guess(places, time),
             Self::Path { path, start, vars } => {
                 let pose = path.place(start, vars, time);
@@ -108,7 +105,7 @@ impl Track {
         }
     }
 
-    fn at(&self, tick: Tick) -> Place {
+    fn at(&self, tick: Tick, rate: TickRate) -> Place {
         match self {
             Self::Known(places) => {
                 let before = places.iter().rev().find(|known| known.since <= tick);
@@ -116,7 +113,7 @@ impl Track {
                     .or(places.front())
                     .map_or(([0.0; 3], NO_ROTATION), |known| known.place)
             }
-            _ => self.at_time(seconds(tick)),
+            _ => self.at_time(rate.seconds(tick), rate),
         }
     }
 
@@ -225,6 +222,7 @@ pub struct Outcome {
 }
 
 pub struct Map {
+    rate: TickRate,
     gravity: Vec3,
     colliders: ColliderSet,
     /// The engine wants it. Nothing here needs bodies.
@@ -243,9 +241,10 @@ pub struct Map {
 
 impl Map {
     /// Reads the scenery of a scene: all colliders that are not of a networked object.
-    pub fn new(loader: &mut Loader, scene: &str) -> Result<Self> {
+    pub fn new(loader: &mut Loader, scene: &str, rate: TickRate) -> Result<Self> {
         let file = loader.scene(scene)?;
         let mut map = Self {
+            rate,
             gravity: file.settings.gravity,
             colliders: ColliderSet::new(),
             bodies: RigidBodySet::new(),
@@ -284,6 +283,10 @@ impl Map {
 
     pub fn number(&self) -> u64 {
         self.number
+    }
+
+    pub fn rate(&self) -> TickRate {
+        self.rate
     }
 
     /// Adds a networked object with its colliders, replacing one with the same number.
@@ -448,20 +451,23 @@ impl Map {
     }
 
     pub fn place(&self, id: ObjectId, tick: Tick) -> Option<Place> {
-        Some(self.objects.get(&id)?.track.at(tick))
+        Some(self.objects.get(&id)?.track.at(tick, self.rate))
     }
 
     /// Where something with a path is at a time in seconds.
     pub fn path(&self, id: ObjectId, time: f64) -> Option<Place> {
         let track = &self.objects.get(&id)?.track;
-        matches!(track, Track::Path { .. }).then(|| track.at_time(time))
+        matches!(track, Track::Path { .. }).then(|| track.at_time(time, self.rate))
     }
 
     /// How far something without a path is from one time to another. Games show it where it was, and what
     /// stands on it has to be shown there too.
     pub fn lag(&self, id: ObjectId, from: f64, to: f64) -> Vec3 {
+        let rate = self.rate;
         match self.objects.get(&id).map(|object| &object.track) {
-            Some(track @ Track::Seen(_)) => sub(track.at_time(to).0, track.at_time(from).0),
+            Some(track @ Track::Seen(_)) => {
+                sub(track.at_time(to, rate).0, track.at_time(from, rate).0)
+            }
             _ => [0.0; 3],
         }
     }
@@ -482,8 +488,8 @@ impl Map {
         let mut to = place;
         if let Some(carrier) = self.carrier(id, place, time) {
             let (then, now) = (
-                at_place(carrier.at_time(time)),
-                at_place(carrier.at_time(shown)),
+                at_place(carrier.at_time(time, self.rate)),
+                at_place(carrier.at_time(shown, self.rate)),
             );
             let moved = now * then.inverse() * at_place(place);
             to = (array(&moved.translation.vector), quat(&moved.rotation));
@@ -509,7 +515,7 @@ impl Map {
             if !matches!(object.track, Track::Path { .. }) {
                 continue;
             }
-            let Some(other) = self.region(object, object.track.at_time(time)) else {
+            let Some(other) = self.region(object, object.track.at_time(time, self.rate)) else {
                 continue;
             };
             // From its middle down to a bit below it.
@@ -544,7 +550,7 @@ impl Map {
         object.is_resting = is_resting;
         if is_resting {
             self.moving.remove(&id);
-            let place = object.track.at(Tick::MAX);
+            let place = object.track.at(Tick::MAX, self.rate);
             for part in &object.parts {
                 let Some(collider) = self.colliders.get_mut(part.collider) else {
                     continue;
@@ -625,7 +631,7 @@ impl Map {
             let Some(object) = self.objects.get(&id) else {
                 continue;
             };
-            let place = at_place(object.track.at(tick + 1));
+            let place = at_place(object.track.at(tick + 1, self.rate));
             let is_soft = object.character.is_some();
             let mut is_near = false;
             for part in &object.parts {
@@ -700,6 +706,16 @@ pub struct Mover<'a> {
 }
 
 impl Mover<'_> {
+    /// Seconds that this step takes, by the tick rate of the game.
+    pub fn dt(&self) -> f32 {
+        self.map.rate.dt()
+    }
+
+    /// Steps per second.
+    pub fn tick_rate(&self) -> u32 {
+        self.map.rate.per_second()
+    }
+
     /// Where the character is in the world.
     pub fn position(&self) -> Vec3 {
         self.stand.position
@@ -798,7 +814,8 @@ impl Mover<'_> {
                 .groups(self.character.groups),
         };
         let mut hits = Vec::new();
-        let result = controller.move_shape(STEP, &queries, &*shape, &at, vector(delta), |hit| {
+        let dt = self.map.rate.dt();
+        let result = controller.move_shape(dt, &queries, &*shape, &at, vector(delta), |hit| {
             hits.push((hit.handle, array(&hit.translation_remaining)));
         });
         let up = array(&controller.up);
@@ -812,7 +829,7 @@ impl Mover<'_> {
             if force > 0.0 && object != 0 && length(sideways) > 0.0 {
                 self.outcome.pushes.push(Push {
                     object,
-                    velocity: scale(sideways, 1.0 / STEP),
+                    velocity: scale(sideways, 1.0 / dt),
                     force,
                 });
             }
@@ -837,7 +854,8 @@ impl Mover<'_> {
         let Some(object) = self.map.objects.get(&ground) else {
             return;
         };
-        let (from, to) = (object.track.at(self.tick), object.track.at(self.tick + 1));
+        let rate = self.map.rate;
+        let (from, to) = (object.track.at(self.tick, rate), object.track.at(self.tick + 1, rate));
         if from == to || object.track.jumps(self.tick) {
             return;
         }
@@ -922,7 +940,7 @@ impl Mover<'_> {
                     away = [if self.id < id { 1.0 } else { -1.0 }, 0.0, 0.0];
                 }
                 let speed = PART_SPEED * (-contact.dist / PART_DEPTH).min(1.0);
-                self.glide(&self.plain_controller(), scale(away, speed * STEP), 0, 0.0);
+                self.glide(&self.plain_controller(), scale(away, speed * self.dt()), 0, 0.0);
                 return;
             }
         }

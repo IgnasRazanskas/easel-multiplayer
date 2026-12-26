@@ -1,6 +1,7 @@
 use crate::config::Config;
 use easel_net::Result;
 use std::collections::{BTreeMap, BTreeSet};
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -52,6 +53,18 @@ impl Files {
             public: config.public.clone(),
             packages: config.packages.clone(),
             given: None,
+        }
+    }
+
+    /// None if there is no such file.
+    pub fn find(&self, path: &str) -> Result<Option<Vec<u8>>> {
+        if let Some(given) = self.given.as_ref().and_then(|given| given.lock().ok()) {
+            return Ok(given.files.get(path).cloned());
+        }
+        match std::fs::read(self.locate(path)?) {
+            Ok(bytes) => Ok(Some(bytes)),
+            Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(format!("Cannot read {path}: {error}").into()),
         }
     }
 

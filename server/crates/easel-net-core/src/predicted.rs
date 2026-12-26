@@ -6,15 +6,16 @@
 use crate::kinds::script_state;
 use crate::map::{Map, Outcome, Place, Stand, Tick};
 use crate::movement::AnyMovement;
+use crate::rate::TickRate;
 use easel_net::math::{Quat, Vec3};
 use easel_net::packet::{Answer, Inputs};
 use easel_net::{ObjectId, Value};
 use std::collections::{BTreeMap, VecDeque};
 
-/// Inputs for steps further away than this are not taken.
-const MAX_AHEAD: Tick = 60;
-/// Steps without a packet after which a game may have stopped to predict.
-const SILENCE: Tick = 30;
+/// Inputs for steps further away than this are not taken, in seconds.
+const MAX_AHEAD: f32 = 1.0;
+/// Seconds without a packet after which a game may have stopped to predict.
+const SILENCE: f32 = 0.5;
 
 /// A character before a step.
 #[derive(Clone)]
@@ -25,6 +26,7 @@ struct Moment {
 }
 
 pub struct Predicted {
+    rate: TickRate,
     movement: Box<dyn AnyMovement>,
     /// The first is final: all inputs before it are there, or came too late. The last is now.
     moments: VecDeque<Moment>,
@@ -46,7 +48,12 @@ pub struct Predicted {
 }
 
 impl Predicted {
-    pub fn new(movement: Box<dyn AnyMovement>, tick: Tick, (position, rotation): Place) -> Self {
+    pub fn new(
+        movement: Box<dyn AnyMovement>,
+        tick: Tick,
+        (position, rotation): Place,
+        rate: TickRate,
+    ) -> Self {
         let state = movement.first_state();
         let stand = Stand {
             position,
@@ -55,6 +62,7 @@ impl Predicted {
             ground: 0,
         };
         Self {
+            rate,
             movement,
             moments: [Moment { tick, stand, state }].into(),
             inputs: BTreeMap::new(),
@@ -134,7 +142,7 @@ impl Predicted {
     /// The game sent what its player holds down in the way of those that do not predict. If it predicted
     /// until now, that failed.
     pub fn stop_if_silent(&mut self) {
-        if self.newest.is_some() && self.now().tick > self.heard + SILENCE {
+        if self.newest.is_some() && self.now().tick > self.heard + self.rate.steps(SILENCE) {
             self.forget_inputs();
         }
     }
@@ -145,12 +153,13 @@ impl Predicted {
             return false; // of a game with other movement
         }
         let now = self.now().tick;
+        let last = now + self.rate.steps(MAX_AHEAD);
         self.heard = now;
         let is_first = self.newest.is_none();
         let first_open = self.moments[0].tick;
         if self.newest.is_none() {
             self.newest = Some(first_open);
-            for tick in first_open..inputs.first.min(now + MAX_AHEAD) {
+            for tick in first_open..inputs.first.min(last) {
                 self.inputs
                     .insert(tick, self.movement.read_input(&Value::Null));
             }
@@ -158,7 +167,7 @@ impl Predicted {
         let mut tick = inputs.first;
         for (count, input) in inputs.runs {
             for _ in 0..count {
-                if tick > now + MAX_AHEAD {
+                if tick > last {
                     return is_first;
                 }
                 // What came first counts, so nobody can change their mind.

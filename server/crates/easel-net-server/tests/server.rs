@@ -357,6 +357,81 @@ fn moves_objects_by_the_input_of_their_owner() {
     assert!((x - 2.0).abs() < 0.2, "It is at {x}");
 }
 
+#[test]
+fn takes_the_tick_rate_of_the_game() {
+    let project = Project::new("tick-rate");
+    // Without settings, with others, and with one that no game can choose.
+    let settings = [
+        (None, 60, 1.0 / 60.0),
+        (Some(json!({ "tickRate": 30 })), 30, 1.0 / 30.0),
+        (Some(json!({ "tickRate": 45 })), 60, 1.0 / 60.0),
+    ];
+    for (settings, rate, dt) in settings {
+        if let Some(settings) = settings {
+            project.write("game-settings.json", settings);
+        }
+        for (wanted, send_rate) in [(20, 20), (60, rate), (0, 1)] {
+            let (transport, network) = MemoryNetwork::create();
+            let config = Config {
+                send_rate: wanted,
+                ..project.config()
+            };
+            let mut server = project.server_as(&config, transport);
+            let mut ada = network.connect();
+            ada.send(Channel::Reliable, &hello("Ada"));
+            ada.send(Channel::Reliable, &entered(0));
+            server.tick();
+            let mut events = Vec::new();
+            ada.poll(&mut events);
+            let welcome = events.iter().find_map(|event| match event {
+                ClientEvent::Received(packet) => match decode(packet) {
+                    Ok(Packet::Message(ServerMessage::Welcome { tick_rate, send_rate, .. })) => {
+                        Some((tick_rate, send_rate))
+                    }
+                    _ => None,
+                },
+                _ => None,
+            });
+            assert_eq!(welcome, Some((rate, send_rate)));
+            let before = server.world().time();
+            assert!((before - dt).abs() < 1e-6, "{before} s after a step");
+            ticks(&mut server, rate as usize);
+            assert!((server.world().time() - before - 1.0).abs() < 1e-6);
+        }
+    }
+}
+
+#[test]
+fn sends_as_often_with_longer_steps() {
+    let project = Project::new("send-rate");
+    project.write("game-settings.json", json!({ "tickRate": 30 }));
+    let (inner, network) = MemoryNetwork::create();
+    let done = Arc::default();
+    let transport = Watched {
+        inner,
+        done: Arc::clone(&done),
+    };
+    let mut server = project.server_with(transport);
+    let (mut ada, _) = join(&mut server, &network, "Ada");
+    let spawn = easel_net_server::Spawn::new("prefabs/Driven.prefab.json")
+        .at([0.0, 9.0, 0.0])
+        .owned_by(ada.player());
+    let id = server.world_mut().spawn(spawn).unwrap();
+    server.tick();
+    ada.poll();
+    ada.send_input(id, json!({ "x": 2 }));
+    server.tick();
+    done.lock().unwrap().clear();
+    let before = server.world().position(id)[0];
+    ticks(&mut server, 30);
+    // 20 times in a second, which is in two of three steps.
+    let sent = done.lock().unwrap().iter().filter(|&&what| what == "send").count();
+    assert_eq!(sent, 20);
+    // The behaviour goes 2 metres a second at 60 steps, so 4 in those that take twice as long.
+    let way = server.world().position(id)[0] - before;
+    assert!((way - 4.0).abs() < 0.2, "{way} m");
+}
+
 /// Writes down what a server does with its transport.
 struct Watched {
     inner: MemoryServer,

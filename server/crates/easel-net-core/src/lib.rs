@@ -41,6 +41,7 @@ pub mod page;
 mod predicted;
 mod predictor;
 mod physics;
+mod rate;
 mod scene;
 mod scope;
 mod simulation;
@@ -60,7 +61,9 @@ pub use map::{Mover, Push};
 pub use movement::{Movement, Movements, Path, Settings};
 pub use predictor::Correction;
 pub use packages::{Package, Packages};
+#[allow(deprecated)]
 pub use physics::{RayHit, STEP, TICK_RATE};
+pub use rate::TickRate;
 pub use scene::Pose;
 pub use scope::Scope;
 pub use simulation::Simulation;

@@ -15,16 +15,16 @@ const object = (id: number, position: number[], more: object): object => ({
 });
 
 /** `server/tests/movement.rs` does the same on this system, and writes the places. */
-it.runIf(canBuild)(
-  'moves characters like the server does, to the last bit',
-  async () => {
+it.runIf(canBuild).each([[60, 'places.json']])(
+  'moves characters like the server does, to the last bit, with %i steps a second',
+  async (rate, file) => {
     const code = await MovementCode.compile(buildMovement());
     code.addFile('Main.scene.json', read('Main.scene.json'));
     code.addFile('Player.prefab.json', read('Player.prefab.json'));
-    const start = { t: 'start', scene: 'Main.scene.json' };
-    expect(code.ask(start)).toEqual({ missing: ['assets/Terrain.mesh.glb'] });
+    const start = (): object => code.start('Main.scene.json', rate);
+    expect(start()).toMatchObject({ missing: ['assets/Terrain.mesh.glb'] });
     code.addFile('assets/Terrain.mesh.glb', read('Terrain.mesh.glb'));
-    expect(code.ask(start)).toEqual({ missing: [] });
+    expect(start()).toMatchObject({ missing: [] });
     const player = object(PLAYER, [0, 1.2, 6], { prefab: 'Player.prefab.json' });
     code.ask({ t: 'spawn', object: player });
     code.ask({ t: 'spawn', object: object(CRATE, [0, 0.5, 4], { scene: 'crate' }) });
@@ -39,11 +39,11 @@ it.runIf(canBuild)(
         if (step % 3 === 0) {
           const { fround } = Math;
           const x = fround(fround(((step / 3) % 200) * fround(0.05)) - 5);
-          code.see(CRATE, step / 60, [Math.abs(x), 0.5, 4], [0, 0, 0, 1]);
+          code.see(CRATE, step / rate, [Math.abs(x), 0.5, 4], [0, 0, 0, 1]);
         }
         code.advance(PLAYER, input);
         step += 1;
-        if (step % 60 === 0) {
+        if (step % rate === 0) {
           const { position, rotation } = code.show(PLAYER, 1, 1, 0)!;
           const view = new DataView(new Float32Array([...position, ...rotation]).buffer);
           const words = Array.from({ length: 7 }, (_, i) => view.getUint32(i * 4, true));
@@ -51,7 +51,7 @@ it.runIf(canBuild)(
         }
       }
     }
-    const expected = JSON.parse(readText('places.json')) as string[];
+    const expected = JSON.parse(readText(file)) as string[];
     // The first second that differs says more than a list of all.
     expect(places.findIndex((place, i) => place !== expected[i])).toBe(-1);
     expect(places).toHaveLength(expected.length);

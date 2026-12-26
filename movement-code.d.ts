@@ -7,6 +7,12 @@ export interface Shown {
 export class MovementCode {
   /** @param bytes What Cargo made of the crate `easel-net-page`. */
   static compile(bytes: BufferSource): Promise<MovementCode>;
+  /**
+   * Reads a scene, and forgets everything before it.
+   * @param tickRate Steps per second, as many as its server takes. Throws if the code cannot do that.
+   * @returns The files that it needs before it can.
+   */
+  start(scene: string, tickRate: number): { missing: string[] };
   /** Asks for something in JSON: `Request` of the crate says what there is. */
   ask(request: { t: string } & Record<string, unknown>): Record<string, unknown>;
   /** @param bytes Empty if there is no such file. */

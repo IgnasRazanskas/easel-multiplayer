@@ -4,10 +4,11 @@
 use crate::files::Files;
 use crate::kinds::{Kinds, Made, ScriptedSteps};
 use crate::loader::{Loader, Source};
-use crate::map::{seconds, Map, Place, Push, Tick, Track};
+use crate::map::{Map, Place, Push, Tick, Track};
 use crate::movement::Movements;
 use crate::packages::Packages;
 use crate::predictor::{Correction, Predictor};
+use crate::rate::TickRate;
 use easel_net::packet::{decode, encode_inputs};
 use easel_net::{ObjectId, Packet, Result, ServerMessage, SpawnData, Value, Vars};
 use std::collections::BTreeMap;
@@ -42,8 +43,10 @@ impl Page {
     }
 
     /// Reads a scene. Gives the files that it needs first, and is only done if there are none.
-    pub fn start(&mut self, scene: &str) -> Result<Vec<String>> {
-        let map = Map::new(&mut self.loader, scene);
+    ///
+    /// * `rate` - That of the server, or of the game itself without one.
+    pub fn start(&mut self, scene: &str, rate: TickRate) -> Result<Vec<String>> {
+        let map = Map::new(&mut self.loader, scene, rate);
         let missing = self.loader.missing();
         if missing.is_empty() {
             self.map = Some(map?);
@@ -109,16 +112,17 @@ impl Page {
         let place = map
             .last_seen(data.id)
             .unwrap_or((data.position, data.rotation));
-        let tick = (time / seconds(1)).max(0.0) as Tick;
+        let rate = map.rate();
+        let tick = (time / rate.seconds(1)).max(0.0) as Tick;
         let is_alone = data.predicted.is_none();
         self.predictors.insert(
             data.id,
-            Predictor::new(data.id, movement, tick, place, is_alone),
+            Predictor::new(data.id, movement, tick, place, is_alone, rate),
         );
         Ok(true)
     }
 
-    /// Is another one if the code or the scenery is, so that nothing could be predicted right. The server
+    /// Is another one if the code, the scenery or the tick rate is, so that nothing could be predicted right. The server
     /// says its own in [`SpawnData::predicted`].
     pub fn code(&self) -> String {
         code_of(&self.kinds, self.map.as_ref())
@@ -160,7 +164,7 @@ impl Page {
         }
     }
 
-    /// Takes a step of 1/60 of a second with what the player holds down.
+    /// Takes a step with what the player holds down.
     pub fn advance(&mut self, id: ObjectId, input: &Value) {
         if let (Some(map), Some(predictor)) = (&mut self.map, self.predictors.get_mut(&id)) {
             predictor.advance(map, input);
@@ -230,5 +234,6 @@ impl Page {
 
 /// See [`Page::code`].
 pub(crate) fn code_of(kinds: &Kinds, map: Option<&Map>) -> String {
-    format!("{}-{:016x}", kinds.code(), map.map_or(0, Map::number))
+    let (number, rate) = map.map_or((0, 0), |map| (map.number(), map.rate().per_second()));
+    format!("{}-{number:016x}-{rate}", kinds.code())
 }

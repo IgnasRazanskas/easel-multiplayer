@@ -22,7 +22,7 @@ pub trait Movement: 'static {
     /// What the player holds down during one step, from `entity.network.sendInput` of a script.
     type Input: Data;
 
-    /// One step of 1/60 of a second. It is repeated from an older state whenever the server disagrees or
+    /// One step, which takes [`Mover::dt`] seconds. It is repeated from an older state whenever the server disagrees or
     /// an input is late, so it must not do anything else than to move the character and change the state.
     fn step(&self, mover: &mut Mover, state: &mut Self::State, input: &Self::Input);
 

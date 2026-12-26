@@ -2,7 +2,6 @@
 
 use crate::map::Mover;
 use crate::movement::{Movement, Movements, Settings};
-use crate::physics::STEP;
 use easel_net::math::{add, dot, from_yaw, scale};
 
 /// What Easel calls the package, and so what its movement starts with.
@@ -61,13 +60,14 @@ impl Movement for Walk {
     type Input = Keys;
 
     fn step(&self, mover: &mut Mover, state: &mut Moving, input: &Keys) {
+        let dt = mover.dt();
         if let Some(yaw) = input.yaw {
             mover.set_rotation(from_yaw(yaw.to_radians()));
         }
         if input.jump && mover.is_grounded() {
             state.vertical_speed = self.jump_speed;
         }
-        state.vertical_speed -= mover.gravity() * STEP;
+        state.vertical_speed -= mover.gravity() * dt;
 
         // Never faster than its speed, also diagonally and for a changed game.
         let size = (input.x * input.x + input.z * input.z).sqrt();
@@ -76,9 +76,9 @@ impl Movement for Walk {
         } else {
             self.speed
         };
-        let sideways = [input.x * speed * STEP, 0.0, input.z * speed * STEP];
+        let sideways = [input.x * speed * dt, 0.0, input.z * speed * dt];
         let up = mover.up();
-        let delta = add(sideways, scale(up, state.vertical_speed * STEP));
+        let delta = add(sideways, scale(up, state.vertical_speed * dt));
         mover.set_push_force(self.push);
         let moved = mover.walk(delta);
 

@@ -2,6 +2,7 @@
 //! Rapier, so another version of it can only break things there.
 
 use crate::mesh::Geometry;
+use crate::rate::TickRate;
 use crate::scene::{BodyType, Character, Collider, Joint, JointType, Pose, Rigidbody, Shape};
 use easel_net::math::{add, dot, inverse, length, mul, normalize, scale, turn, Quat, Vec3};
 use easel_net::ObjectId;
@@ -14,9 +15,12 @@ use rapier3d::prelude::*;
 use std::collections::HashMap;
 use std::sync::Mutex;
 
-/// Steps per second, the same as in the game.
+/// Steps per second of a game that chose nothing else.
+#[deprecated(note = "a game can have another tick rate: ask `World::tick_rate`")]
 pub const TICK_RATE: u32 = 60;
-pub const STEP: f32 = 1.0 / TICK_RATE as f32;
+/// Seconds of a step in a game that chose no other tick rate.
+#[deprecated(note = "a game can have another tick rate: use `Mover::dt`, or the `dt` that your function gets")]
+pub const STEP: f32 = 1.0 / 60.0;
 
 /// Names a body.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -116,9 +120,9 @@ pub(crate) fn direction(v: Vec3) -> Unit<Vector<Real>> {
 }
 
 impl Physics {
-    pub fn new(gravity: Vec3) -> Self {
+    pub fn new(gravity: Vec3, rate: TickRate) -> Self {
         let mut parameters = IntegrationParameters::default();
-        parameters.dt = STEP;
+        parameters.dt = rate.dt();
         Self {
             removed: HashMap::new(),
             gravity,
@@ -367,12 +371,13 @@ impl Physics {
 
     /// Pushes a Dynamic body until it goes on with a velocity, with a force in newton for one step.
     pub fn push(&mut self, body: Body, velocity: Vec3, force: f32) {
+        let dt = self.parameters.dt;
         let Some(rigid) = self.bodies.get_mut(body.0).filter(|rigid| rigid.is_dynamic()) else {
             return;
         };
         let towards = normalize(velocity);
         let lacking = length(velocity) - dot(array(rigid.linvel()), towards);
-        let impulse = (rigid.mass() * lacking).min(force * STEP);
+        let impulse = (rigid.mass() * lacking).min(force * dt);
         if impulse > 0.0 {
             rigid.apply_impulse(vector(scale(towards, impulse)), true);
         }
@@ -408,7 +413,7 @@ impl Physics {
             .is_some_and(|walker| walker.is_grounded)
     }
 
-    /// Goes on by [`STEP`] seconds.
+    /// Goes on by one step of the tick rate.
     pub fn step(&mut self) -> Vec<Touch> {
         self.move_characters();
         self.pipeline.step(
@@ -452,6 +457,7 @@ impl Physics {
     }
 
     fn move_characters(&mut self) {
+        let dt = self.parameters.dt;
         let strength = length(self.gravity);
         let up = if strength > 0.0 {
             scale(self.gravity, -1.0 / strength)
@@ -475,8 +481,8 @@ impl Physics {
             let Some(collider) = self.colliders.get(collider) else {
                 continue;
             };
-            walker.vertical_speed -= strength * walker.gravity_scale * STEP;
-            let delta = add(walker.delta, scale(up, walker.vertical_speed * STEP));
+            walker.vertical_speed -= strength * walker.gravity_scale * dt;
+            let delta = add(walker.delta, scale(up, walker.vertical_speed * dt));
             walker.delta = [0.0; 3];
             walker.controller.up = direction(up);
             // In another one it could not move at all, so it goes through until it is out again.
@@ -505,14 +511,9 @@ impl Physics {
                 &self.colliders,
                 filter,
             );
-            let movement = walker.controller.move_shape(
-                STEP,
-                &queries,
-                collider.shape(),
-                collider.position(),
-                vector(delta),
-                |_| {},
-            );
+            let (shape, at) = (collider.shape(), collider.position());
+            let movement =
+                walker.controller.move_shape(dt, &queries, shape, at, vector(delta), |_| {});
             let moved = array(&movement.translation);
             walker.is_grounded = movement.grounded;
             let hit_ceiling =
@@ -705,7 +706,7 @@ mod tests {
 
     #[test]
     fn drops_a_box_on_the_floor() {
-        let mut physics = Physics::new([0.0, -9.81, 0.0]);
+        let mut physics = Physics::new([0.0, -9.81, 0.0], TickRate::default());
         floor(&mut physics);
         let (body, problem) = physics.add(BodyParts {
             pose: &above(4.0),
@@ -728,7 +729,7 @@ mod tests {
 
     #[test]
     fn says_that_a_touch_ended_when_a_body_is_removed() {
-        let mut physics = Physics::new([0.0, -9.81, 0.0]);
+        let mut physics = Physics::new([0.0, -9.81, 0.0], TickRate::default());
         floor(&mut physics);
         let (body, _) = physics.add(BodyParts {
             pose: &above(1.0),
@@ -749,7 +750,7 @@ mod tests {
 
     #[test]
     fn walks_and_jumps() {
-        let mut physics = Physics::new([0.0, -9.81, 0.0]);
+        let mut physics = Physics::new([0.0, -9.81, 0.0], TickRate::default());
         floor(&mut physics);
         let (body, problem) = physics.add(BodyParts {
             pose: &above(1.6),
@@ -779,7 +780,7 @@ mod tests {
 
     #[test]
     fn follows_an_object_while_it_is_remote() {
-        let mut physics = Physics::new([0.0, -9.81, 0.0]);
+        let mut physics = Physics::new([0.0, -9.81, 0.0], TickRate::default());
         let (body, _) = physics.add(BodyParts {
             pose: &above(4.0),
             rigidbody: Some(Rigidbody::default()),

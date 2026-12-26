@@ -1,5 +1,6 @@
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
+const OLD = 'The server is of an older version. File ▸ Add Multiplayer Server… updates it.';
 
 /** Calls the crate `easel-net-page`, which says what each of these does. */
 export class MovementCode {
@@ -8,10 +9,10 @@ export class MovementCode {
     const code = new MovementCode();
     const easel = {
       script_ready: (...text) => movements.ready(...code.texts(...text)),
-      script_step: (number, state, states, input, inputs) => {
+      script_step: (number, state, states, input, inputs, rate) => {
         // Memory that grows during the step is another one afterwards.
         const next = code.floats(state, states).slice();
-        movements.step(number, next, code.floats(input, inputs).slice());
+        movements.step(number, next, code.floats(input, inputs).slice(), rate);
         code.floats(state, states).set(next);
       },
     };
@@ -27,9 +28,7 @@ export class MovementCode {
   connect(movements) {
     const { exports } = this;
     if (!exports.add_scripts) {
-      throw new Error(
-        'The server is of an older version. File ▸ Add Multiplayer Server… updates it.',
-      );
+      throw new Error(OLD);
     }
     this.call('add_scripts', ...this.give(encoder.encode(movements.description)));
     movements.connect({
@@ -39,6 +38,19 @@ export class MovementCode {
       turnTo: exports.mover_turn_to,
       pushForce: exports.mover_push_force,
     });
+  }
+
+  /**
+   * Reads a scene, and forgets everything before it. Gives the files that it still needs for that.
+   * @param {number} tickRate - Steps per second.
+   */
+  start(scene, tickRate) {
+    const answer = this.ask({ t: 'start', scene, tickRate });
+    // Those that were made before games could choose do not say it. A game never predicts with other steps.
+    if ((answer.tickRate ?? 60) !== tickRate) {
+      throw new Error(`It cannot take ${tickRate} steps per second. ${OLD}`);
+    }
+    return answer;
   }
 
   ask(request) {

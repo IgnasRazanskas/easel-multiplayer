@@ -10,7 +10,7 @@
 
 use easel_net_core::page::Page;
 use easel_net_core::{
-    json, math, Mover, ObjectId, Packages, ScriptedSteps, SpawnData, Value, Vars,
+    json, math, Mover, ObjectId, Packages, ScriptedSteps, SpawnData, TickRate, Value, Vars,
 };
 use serde::Deserialize;
 use std::cell::{Cell, RefCell};
@@ -37,7 +37,16 @@ extern "C" {
     /// See [`ScriptedSteps::ready`]. Both are texts.
     fn script_ready(name: *const u8, name_size: usize, about: *const u8, size: usize) -> u32;
     /// See [`ScriptedSteps::step`]. It changes the state in its place.
-    fn script_step(number: u32, state: *mut f32, states: usize, input: *const f32, inputs: usize);
+    ///
+    /// * `rate` - Steps per second. As a whole number, so that scripts get exactly the same `dt` as on a server.
+    fn script_step(
+        number: u32,
+        state: *mut f32,
+        states: usize,
+        input: *const f32,
+        inputs: usize,
+        rate: u32,
+    );
 }
 
 /// The page around this.
@@ -50,8 +59,8 @@ impl ScriptedSteps for PageSteps {
 
     fn step(&self, number: u32, mover: &mut Mover, state: &mut [f32], input: &[f32]) {
         MOVER.set(std::ptr::from_mut(mover).cast());
-        let (states, inputs) = (state.len(), input.len());
-        unsafe { script_step(number, state.as_mut_ptr(), states, input.as_ptr(), inputs) };
+        let (states, inputs, rate) = (state.len(), input.len(), mover.tick_rate());
+        unsafe { script_step(number, state.as_mut_ptr(), states, input.as_ptr(), inputs, rate) };
         MOVER.set(std::ptr::null_mut());
     }
 }
@@ -105,8 +114,12 @@ pub extern "C" fn mover_push_force(newton: f32) {
 #[serde(tag = "t", rename_all = "kebab-case")]
 enum Request {
     /// Reads a scene, and forgets everything before it.
+    ///
+    /// * `tick_rate` - Steps per second. The answer says which one it takes, as only some work.
     Start {
         scene: String,
+        #[serde(rename = "tickRate", default = "usual_tick_rate")]
+        tick_rate: f64,
     },
     Spawn {
         object: SpawnData,
@@ -128,6 +141,10 @@ enum Request {
     },
     /// Which code and scene these are, as a server says it of a predicted character.
     Code,
+}
+
+fn usual_tick_rate() -> f64 {
+    TickRate::default().per_second().into()
 }
 
 fn with<T>(action: impl FnOnce(&mut State) -> T) -> T {
@@ -156,7 +173,11 @@ impl State {
     fn ask(&mut self, request: Request) -> easel_net_core::Result<Value> {
         let page = &mut self.page;
         Ok(match request {
-            Request::Start { scene } => json!({ "missing": page.start(&scene)? }),
+            Request::Start { scene, tick_rate } => {
+                let rate = TickRate::new(tick_rate);
+                let missing = page.start(&scene, rate)?;
+                json!({ "missing": missing, "tickRate": rate.per_second() })
+            }
             Request::Spawn { object } => json!({ "missing": page.spawn(&object)? }),
             Request::Despawn { id } => {
                 page.despawn(id);

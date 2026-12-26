@@ -385,12 +385,29 @@ computer. Phones that test the game and finished builds do not show it.
 | `lateInputs`   | `0.3`                      | Seconds that the server takes [late inputs](prediction.md#late-and-lost-inputs) of predicted characters, from 0 to 1       |
 | `playAlone`    | `true`                     | Whether a build of the game can be played [without a server](scripts.md#a-game-without-single-player)                      |
 | `packages`     | `{}`                       | Folders of packages by their names, relative to `server.json`, like `--package`: `{ "inventory": "../../inventory" }`      |
-| `sendRate`     | `20`                       | How often changes are sent, in times per second, up to 60                                                                  |
+| `sendRate`     | `20`                       | How often changes are sent, in times per second, up to the [tick rate](#tick-rate)                                         |
 | `precision`    | `0.0005`                   | How exactly positions are sent, in metres. See [tiny and huge worlds](#tiny-and-huge-worlds)                               |
 | `viewDistance` | `0`                        | Players only hear of objects up to this many metres from them. `0` is for all. See [only what is near](#only-what-is-near) |
 | `steamApp`     | `480`                      | The number of the game on [Steam](#steam). 480 is for tests                                                                |
 
 Other fields are an error. `server.json` is looked for in the current folder, then next to the program.
+
+#### Tick rate
+
+The server takes as many steps in a second as the game: **File ▸ Game Settings… ▸ Physics ▸ Tick rate**, which is `tickRate` in `public/game-settings.json`
+(page `game-settings`). It is 60 if nothing says otherwise, or 30. There is no field for it in `server.json`, so that all of a game has one rate. The server
+reads it from its `public` folder once, when it starts: start it again after a change.
+
+- **30 needs half as many steps** of physics, rules and characters, so one computer has room for more players or objects. It suits a game without fast
+  movement, such as a board game or a farm.
+- **A player waits a bit longer** for what others do, by up to 1/60 of a second more. The own character with a [Predicted Movement](prediction.md)
+  still reacts at once.
+- **Fast things go through thin walls more easily**, because they are only looked at 30 times a second: a ball with 30 m/s goes 1 m in each step. Make walls thicker,
+  turn on **Continuous Detection (CCD)** of the Rigidbody, or use `raycast` for shots.
+
+`sendRate` is something else: how often games hear of changes. It can be lower than the tick rate, but not higher, as nothing changes between two steps. The server
+then says so and takes the tick rate. With 30 steps, the usual 20 are sent after one step and then after two, in turn. With `"sendRate": 15` or `30` the
+time between them is always the same.
 
 #### Tiny and huge worlds
 
@@ -469,7 +486,7 @@ With `--with-companion`, a server also lets games on this computer host.
 ### What the server simulates
 
 It reads the scene when it starts and each prefab when it first spawns it, all of them anew for [another scene](scripts.md#another-scene), and runs 60
-ticks a second:
+steps a second, or 30 if that is the [tick rate](#tick-rate) of the game:
 
 - Networked objects with authority **Server**, or without an owner, are simulated with their
   Collider, Rigidbody, Joint and Character Controller. One with a [Predicted Movement](prediction.md) goes where that says.
@@ -493,7 +510,7 @@ game-server             The program for Linux
 server.json             That of server/, with "public": "public"
 scripts.js              The rules in the scripts of the game
 scripts.js.map          Which line of which script each is, for messages about mistakes
-public/                 The scenes, prefabs and collider meshes of the built game
+public/                 The scenes, prefabs, collider meshes and settings (tick rate) of the built game
 easel-build.json        So that Easel may build into it again. The server does not need it
 ```
 

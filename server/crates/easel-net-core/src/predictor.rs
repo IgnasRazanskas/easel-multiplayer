@@ -3,9 +3,9 @@
 //! was, it takes that and repeats the steps since then. What that changes is shown smoothly.
 
 use crate::kinds::{script_state, state_of_script};
-use crate::map::{seconds, Map, Place, Push, Stand, Tick};
+use crate::map::{Map, Place, Push, Stand, Tick};
 use crate::movement::AnyMovement;
-use crate::physics::STEP;
+use crate::rate::TickRate;
 use easel_net::math::{add, distance, length, scale, sub, Quat, Vec3};
 use easel_net::packet::{Answer, Inputs};
 use easel_net::{ObjectId, Value};
@@ -17,10 +17,12 @@ const SMOOTHING: f32 = 0.1;
 const SNAP: f32 = 3.0;
 /// Answers to look at before it changes how far it is ahead, two seconds.
 const ANSWERS: usize = 40;
-/// How many steps early three of four inputs should be there.
-const EARLY: (i32, i32) = (1, 4);
-/// It never gets further ahead of what the server answered.
-const MAX_OPEN: usize = 120;
+/// How early three of four inputs should be there: at least one step, and at most as many as these seconds have.
+const EARLY: f32 = 4.0 / 60.0;
+/// It never gets further ahead of what the server answered, in seconds.
+const MAX_OPEN: f32 = 2.0;
+/// Seconds that it goes on at once when its inputs come too late.
+const MAX_LEAP: f32 = 1.0 / 3.0;
 
 struct Step {
     tick: Tick,
@@ -42,6 +44,7 @@ pub struct Correction {
 
 pub struct Predictor {
     id: ObjectId,
+    rate: TickRate,
     movement: Box<dyn AnyMovement>,
     /// The step to take next.
     tick: Tick,
@@ -73,12 +76,14 @@ impl Predictor {
         tick: Tick,
         place: Place,
         is_alone: bool,
+        rate: TickRate,
     ) -> Self {
         let state = movement.first_state();
         Self {
             id,
+            rate,
             movement,
-            tick: if is_alone { tick } else { tick + EARLY.0 as Tick + 1 },
+            tick: if is_alone { tick } else { tick + 2 },
             stand: Stand {
                 position: place.0,
                 rotation: place.1,
@@ -125,7 +130,7 @@ impl Predictor {
 
     /// The time of what [`Predictor::show`] shows, in seconds of the server.
     pub fn time(&self, alpha: f32) -> f64 {
-        seconds(self.tick) + f64::from((alpha - 1.0) * STEP)
+        self.rate.seconds(self.tick) + f64::from((alpha - 1.0) * self.rate.dt())
     }
 
     pub(crate) fn take_pushes(&mut self) -> Vec<Push> {
@@ -144,7 +149,7 @@ impl Predictor {
         let start = self.stand.position;
         self.previous = self.place();
         for _ in 0..steps {
-            if self.open.len() >= MAX_OPEN {
+            if self.open.len() >= self.rate.steps(MAX_OPEN) as usize {
                 return; // the server does not answer
             }
             self.previous = self.place();
@@ -232,7 +237,7 @@ impl Predictor {
         self.stand = truth;
         self.state = state.to_vec();
         let now = answer.tick + Tick::from(answer.behind);
-        let (is_late, in_time) = (now >= self.tick, now + EARLY.1 as Tick);
+        let (is_late, in_time) = (now >= self.tick, now + self.rate.steps(EARLY));
         if is_late && self.tick < answer.tick {
             // This game stood still for a while, and the server went on without it.
             self.tick = in_time;
@@ -287,10 +292,11 @@ impl Predictor {
         // A lost packet makes some late whatever this does, and the server repairs that.
         let usual = self.margins[ANSWERS / 4];
         self.margins.clear();
-        if usual < EARLY.0 {
-            self.extra = (EARLY.0 - usual + 1).min(20);
-        } else if usual > EARLY.1 {
-            self.extra = EARLY.0 + 1 - usual;
+        // Two steps, so that it stays in time if it gets a bit slower or faster than the server.
+        if usual < 1 {
+            self.extra = (2 - usual).min(self.rate.steps(MAX_LEAP) as i32);
+        } else if usual > self.rate.steps(EARLY) as i32 {
+            self.extra = 2 - usual;
         }
     }
 

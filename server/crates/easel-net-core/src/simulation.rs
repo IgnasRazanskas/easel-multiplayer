@@ -4,7 +4,8 @@ use crate::files::Files;
 use crate::kinds::Kinds;
 use crate::level::Level;
 use crate::loader::Loader;
-use crate::physics::{Touch, STEP};
+use crate::physics::Touch;
+use crate::rate::TickRate;
 use crate::scene::Pose;
 use crate::scope::Scope;
 use crate::world::{Audience, Event, Hears, World};
@@ -76,6 +77,7 @@ impl Simulation {
         if let Some((described, steps)) = scripts.as_mut().and_then(|own| own.movements()) {
             kinds.add_scripts(&described, steps)?;
         }
+        let rate = TickRate::of(&files)?;
         let level = Level::read(Loader::new(files, code.packages.types()), &config.scene)?;
         let mut simulation = Self {
             config: config.clone(),
@@ -85,7 +87,7 @@ impl Simulation {
             components: BTreeMap::new(),
             behaviours: BTreeMap::new(),
             scripts,
-            world: World::new(config, level, kinds),
+            world: World::new(config, level, kinds, rate),
         };
         simulation.begin();
         Ok(simulation)
@@ -112,19 +114,20 @@ impl Simulation {
         self.code.packages.names().map(str::to_string).collect()
     }
 
-    /// Goes on by 1/60 of a second.
+    /// Goes on by one step, as long as [`World::tick_rate`] says.
     pub fn tick(&mut self) {
-        self.with_systems(None, |system, world| system.tick(world, STEP));
-        self.with_scripts(|scripts, world| scripts.tick(world, STEP));
-        self.game.tick(&mut self.world, STEP);
+        let dt = self.world.rate().dt();
+        self.with_systems(None, |system, world| system.tick(world, dt));
+        self.with_scripts(|scripts, world| scripts.tick(world, dt));
+        self.game.tick(&mut self.world, dt);
         self.dispatch();
         let ids: Vec<ObjectId> = self.components.keys().copied().collect();
         for id in ids {
-            self.with_components(id, None, |component, world| component.tick(world, id, STEP));
+            self.with_components(id, None, |component, world| component.tick(world, id, dt));
         }
         let ids: Vec<ObjectId> = self.behaviours.keys().copied().collect();
         for id in ids {
-            self.with_behaviour(id, |behaviour, world| behaviour.tick(world, id, STEP));
+            self.with_behaviour(id, |behaviour, world| behaviour.tick(world, id, dt));
         }
         self.dispatch();
         self.world.step();

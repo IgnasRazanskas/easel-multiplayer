@@ -150,7 +150,7 @@ impl Behaviour for Player {
 | `Game`                         | When                                                                             |
 | ------------------------------ | -------------------------------------------------------------------------------- |
 | `start(world)`                 | The scene is there, and nobody has joined                                        |
-| `tick(world, dt)`              | 60 times a second, before physics                                                |
+| `tick(world, dt)`              | In every [step](multiplayer.md#tick-rate), before physics                        |
 | `accept(world, name, data)`    | Someone wants to join. An error keeps them out, and is what `connect` fails with |
 | `joined(world, player)`        | The game of a player has the scene. By default this spawns their `playerPrefab`  |
 | `left(world, player)`          | A player is about to go, along with the prefabs they own                         |
@@ -159,11 +159,14 @@ impl Behaviour for Player {
 | `Behaviour`                                        | When                                                                     |
 | -------------------------------------------------- | ------------------------------------------------------------------------ |
 | `spawned(world, id)`                               | The object was spawned, or the server started with it in the scene       |
-| `tick(world, id, dt)`                              | 60 times a second, before physics                                        |
+| `tick(world, id, dt)`                              | In every [step](multiplayer.md#tick-rate), before physics                |
 | `rpc(world, id, from, name, args)`                 | A script called `entity.network.call(name, args)`                        |
 | `touched(…, id, other, is_trigger)`, `released(…)` | Its collider began or stopped to touch another. `other` is 0 for scenery |
 | `owner_changed(world, id, old)`                    | It belongs to someone else                                               |
 | `despawned(world, id)`                             | It is gone                                                               |
+
+A second has 60 steps, or 30 if the game says so in its [Tick rate](multiplayer.md#tick-rate). So use `dt`, the seconds of a step, and
+never a number of steps for a time.
 
 `released` also runs when `other` was despawned. `world.exists(other)` is false then. What `spawned` sets with
 `set_var` is there in games from the start. `raycast` finds what was just spawned too, and otherwise uses where
@@ -200,6 +203,7 @@ such as `health: i64` in `Player`, decide with that, and only use `set_var` to s
 | `set_view(player, View::Object(id))`                                                              | Where a player looks from, if the game only sends [what is near](multiplayer.md#only-what-is-near). Also `View::Place(position)`, and `View::Own` for their own object as at the start |
 | `load_scene(path)`                                                                                | Moves all players to [another scene](#another-scene), or gives an error                                                                                                                |
 | `time()`, `scene()`                                                                               | Seconds since the scene started, and the path of the scene                                                                                                                             |
+| `tick_rate()`                                                                                     | Steps in a second: 60 or 30                                                                                                                                                            |
 
 An object that is gone is no error: changes do nothing, and questions give zero or null. Values are
 those of JSON; `json!({ "x": 1 })` makes one. `easel_net_server::math` has functions for vectors and

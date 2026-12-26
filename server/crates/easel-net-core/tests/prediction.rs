@@ -6,12 +6,14 @@ use easel_net_core::packet::{decode, encode_answer, encode_transforms, Inputs, P
 use easel_net_core::page::Page;
 use easel_net_core::{
     json, Behaviour, ClientMessage, Code, Config, Correction, Game, Movements, ObjectId, Packages,
-    Path, PlayerInfo, Pose, ServerMessage, Simulation, SpawnData, Value, Vars, World,
+    Path, PlayerInfo, Pose, ServerMessage, Simulation, SpawnData, TickRate, Value, Vars, World,
 };
 use std::collections::VecDeque;
 
 const SCENE: &str = "scenes/Main.scene.json";
 const PLAYER: &str = "prefabs/Player.prefab.json";
+/// Steps per second that a game can choose.
+const RATES: [usize; 2] = [60, 30];
 
 struct Nothing;
 impl Game for Nothing {}
@@ -46,9 +48,10 @@ fn thing(id: &str, position: [f32; 3], scale: [f32; 3], mut more: Vec<Value>) ->
     json!({ "id": id, "name": id, "components": more })
 }
 
-fn files() -> [(String, Vec<u8>); 2] {
-    let scene = json!({ "objects": [
+fn files(rate: usize) -> [(String, Vec<u8>); 3] {
+    let mut scene = json!({ "objects": [
         thing("Floor", [0.0, -0.5, 0.0], [40.0, 1.0, 40.0], vec![]),
+        thing("Roof", [0.0, 99.5, 0.0], [100.0, 1.0, 100.0], vec![]),
         thing("Lift", [0.0, 0.1, 8.0], [3.0, 0.2, 3.0], vec![
             json!({ "type": "rigidbody", "bodyType": "kinematic" }),
             json!({ "type": "network-object", "movement": "lift" }),
@@ -62,11 +65,18 @@ fn files() -> [(String, Vec<u8>); 2] {
             json!({ "type": "network-object", "behaviour": "walker" }),
         ]),
     ] });
+    let guard = json!({ "id": "Guard", "name": "Guard", "components": [
+        { "type": "transform", "position": [-15, 1.5, 15] },
+        { "type": "character-controller" },
+        { "type": "network-object" },
+    ] });
+    scene["objects"].as_array_mut().unwrap().push(guard);
     let player = json!({ "objects": [{ "id": "player", "name": "Player", "components": [
         { "type": "character-controller" },
         { "type": "network-object", "movement": "easel-net/walk" },
     ] }] });
-    [(SCENE, scene), (PLAYER, player)]
+    let settings = json!({ "tickRate": rate });
+    [(SCENE, scene), (PLAYER, player), ("game-settings.json", settings)]
         .map(|(path, data)| (path.to_string(), data.to_string().into_bytes()))
 }
 
@@ -79,10 +89,14 @@ struct Test {
 
 impl Test {
     fn new(at: [f32; 3]) -> Self {
-        Self::with_precision(at, Config::default().precision)
+        Self::with_rate(at, RATES[0])
     }
 
-    fn with_precision(at: [f32; 3], precision: f32) -> Self {
+    fn with_rate(at: [f32; 3], rate: usize) -> Self {
+        Self::with(at, rate, Config::default().precision)
+    }
+
+    fn with(at: [f32; 3], rate: usize, precision: f32) -> Self {
         let config = Config {
             player_prefab: Some(PLAYER.to_string()),
             precision,
@@ -91,7 +105,8 @@ impl Test {
         let mut code = Code::new(|| Nothing, Packages::default());
         code.set_movements(movements());
         code.add_behaviour("walker", || Walker);
-        let mut server = Simulation::with_files(&config, &code, files()).unwrap();
+        let mut server = Simulation::with_files(&config, &code, files(rate)).unwrap();
+        assert_eq!(server.world().tick_rate(), rate as u32);
         server.add_player(PlayerInfo {
             id: 1,
             name: "Ada".to_string(),
@@ -104,11 +119,12 @@ impl Test {
 
         let mut page = Page::new(movements(), &Packages::default());
         // It asks for what it needs.
-        assert_eq!(page.start(SCENE).unwrap(), [SCENE]);
-        for (path, bytes) in files() {
+        let same = TickRate::new(rate as f64);
+        assert_eq!(page.start(SCENE, same).unwrap(), [SCENE]);
+        for (path, bytes) in files(rate) {
             page.add_file(&path, bytes);
         }
-        assert!(page.start(SCENE).unwrap().is_empty());
+        assert!(page.start(SCENE, same).unwrap().is_empty());
         let mut spawns: Vec<SpawnData> = Vec::new();
         for message in server.spawn_messages() {
             if let ServerMessage::Spawn { object } = message {
@@ -188,48 +204,83 @@ impl Test {
 
 #[test]
 fn is_never_corrected_where_both_sides_know_everything() {
-    let mut test = Test::new([0.0, 1.2, 5.0]);
-    let onto_lift = json!({ "z": 1, "yaw": 90 });
-    test.run(40, 6, &onto_lift, |step| step % 5 == 1);
-    test.run(120, 6, &Value::Null, |step| step % 7 == 2);
-    test.run(60, 6, &json!({ "x": -1, "jump": true }), |_| false);
-    assert!(test.corrections.len() > 100);
-    // The first tells where the character was put before the game predicted anything.
-    let wrong = test.corrections[1..]
-        .iter()
-        .filter(|own| own.moved > 0.0 || own.error > 0.0);
-    assert_eq!(wrong.count(), 0);
-    let (lost, repeated) = test.stats();
-    assert_eq!(lost, 0);
-    assert!(repeated > 0, "nothing was late in this test");
+    for rate in RATES {
+        let mut test = Test::with_rate([0.0, 1.2, 5.0], rate);
+        // The packets take a tenth of a second each way.
+        let late = rate / 10;
+        let onto_lift = json!({ "z": 1, "yaw": 90 });
+        test.run(rate * 2 / 3, late, &onto_lift, |step| step % 5 == 1);
+        test.run(rate * 2, late, &Value::Null, |step| step % 7 == 2);
+        test.run(rate, late, &json!({ "x": -1, "jump": true }), |_| false);
+        assert!(test.corrections.len() > rate * 3 / 2);
+        // The first tells where the character was put before the game predicted anything.
+        let wrong = test.corrections[1..]
+            .iter()
+            .filter(|own| own.moved > 0.0 || own.error > 0.0);
+        assert_eq!(wrong.count(), 0, "with {rate} steps per second");
+        let (lost, repeated) = test.stats();
+        assert_eq!(lost, 0);
+        assert!(repeated > 0, "nothing was late in this test");
+    }
+}
+
+#[test]
+fn goes_as_far_in_a_second_whatever_its_steps_are() {
+    let [fast, slow] = RATES.map(|rate| {
+        let mut test = Test::with_rate([-10.0, 1.0, 0.0], rate);
+        let before = test.server.world().time();
+        // The first inputs are for some steps later.
+        test.run(rate / 6, 0, &json!({ "x": 1 }), |_| false);
+        let from = test.place();
+        test.run(rate, 0, &json!({ "x": 1 }), |_| false);
+        let way = test.place()[0] - from[0];
+        assert!((way - 5.0).abs() < 0.01, "{way} m with {rate} steps");
+        let time = test.server.world().time() - before;
+        assert!((time - 7.0 / 6.0).abs() < 0.0001, "{time} s");
+        test.run(1, 0, &json!({ "jump": true }), |_| false);
+        let mut highest = 0.0_f32;
+        for _ in 0..rate {
+            test.run(1, 0, &Value::Null, |_| false);
+            highest = highest.max(test.place()[1]);
+        }
+        (highest, test.page.code())
+    });
+    // Longer steps are a bit less exact.
+    assert!((fast.0 - slow.0).abs() < 0.08, "{} m and {} m", fast.0, slow.0);
+    // So a game with other steps than its server never predicts.
+    assert_ne!(fast.1, slow.1);
 }
 
 #[test]
 fn rides_a_lift() {
-    let mut test = Test::new([0.0, 1.3, 8.0]);
-    test.run(50, 3, &Value::Null, |_| false);
-    let before = test.place();
-    test.run(100, 3, &Value::Null, |_| false);
-    assert!(
-        (test.place()[1] - before[1] - 1.0).abs() < 0.01,
-        "{:?}",
-        test.place()
-    );
-    assert!(test.server.world().is_grounded(test.own));
-    // The game is some steps ahead, and a character at rest moves by about a millimetre.
-    let own = test.page.predictor(test.own).unwrap();
-    assert!(distance(own.place().0, test.place()) < 0.005);
+    for rate in RATES {
+        let mut test = Test::with_rate([0.0, 1.3, 8.0], rate);
+        test.run(rate * 5 / 6, 3, &Value::Null, |_| false);
+        let before = test.place();
+        test.run(rate * 5 / 3, 3, &Value::Null, |_| false);
+        assert!(
+            (test.place()[1] - before[1] - 1.0).abs() < 0.01,
+            "{:?} with {rate} steps",
+            test.place()
+        );
+        assert!(test.server.world().is_grounded(test.own));
+        // The game is some steps ahead, and a character at rest moves by about a millimetre.
+        let own = test.page.predictor(test.own).unwrap();
+        assert!(distance(own.place().0, test.place()) < 0.005);
+    }
 }
 
 #[test]
 fn pushes_a_crate_and_stays_together() {
-    let mut test = Test::new([1.0, 1.2, 0.0]);
-    let box_ = test.server.world().find("Crate").unwrap();
-    test.run(90, 6, &json!({ "x": 1 }), |_| false);
-    assert!(test.server.world().position(box_)[0] > 3.5);
-    test.run(60, 6, &Value::Null, |_| false);
-    let own = test.page.predictor(test.own).unwrap();
-    assert!(distance(own.place().0, test.place()) < 0.01);
+    for rate in RATES {
+        let mut test = Test::with_rate([1.0, 1.2, 0.0], rate);
+        let box_ = test.server.world().find("Crate").unwrap();
+        test.run(rate * 3 / 2, rate / 10, &json!({ "x": 1 }), |_| false);
+        assert!(test.server.world().position(box_)[0] > 3.5);
+        test.run(rate, rate / 10, &Value::Null, |_| false);
+        let own = test.page.predictor(test.own).unwrap();
+        assert!(distance(own.place().0, test.place()) < 0.01);
+    }
 }
 
 #[test]
@@ -293,7 +344,7 @@ fn is_not_thrown_by_a_character_that_walks_by() {
 
 #[test]
 fn stands_on_what_games_are_told() {
-    let mut test = Test::with_precision([3.0, 2.1, 0.0], 0.1);
+    let mut test = Test::with([3.0, 2.1, 0.0], RATES[0], 0.1);
     let box_ = test.server.world().find("Crate").unwrap();
     // Between two places that can be told.
     let there = [3.03, 0.53, 0.02];
@@ -311,10 +362,11 @@ fn stands_on_what_games_are_told() {
 
 #[test]
 fn keeps_the_keys_of_a_game_that_is_late() {
-    for (late, delay) in [(1, 0), (3, 0), (5, 0), (1, 1), (3, 1), (3, 2), (5, 3)] {
+    let all = [(1, 0), (3, 0), (5, 0), (1, 1), (3, 1), (3, 2), (5, 3)];
+    for (rate, (late, delay)) in RATES.into_iter().flat_map(|rate| all.map(|one| (rate, one))) {
         // It trembles a bit there, so its game never begins right where the server goes on.
-        let mut test = Test::new([1.2345, 1.2, 5.4321]);
-        for _ in 0..90 {
+        let mut test = Test::with_rate([1.2345, 1.2, 5.4321], rate);
+        for _ in 0..rate * 3 / 2 {
             test.server.tick();
         }
         let messages = test.server.spawn_messages().into_iter();
@@ -323,16 +375,16 @@ fn keeps_the_keys_of_a_game_that_is_late() {
             _ => None,
         });
         let data = spawns.next().unwrap();
-        let time = test.server.world().time() - f64::from(late) / 60.0;
+        let time = test.server.world().time() - f64::from(late) / rate as f64;
         test.page.spawn(&data).unwrap();
         assert!(test.page.predict(&data, time).unwrap());
 
         test.run(late as usize + 1, delay, &Value::Null, |_| false);
-        test.run(60, delay, &json!({ "x": 1 }), |_| false);
+        test.run(rate, delay, &json!({ "x": 1 }), |_| false);
         let moved = test.corrections.iter().map(|one| one.moved);
         let largest = moved.fold(0.0, f32::max);
-        assert!(test.corrections.len() > 40);
-        assert!(largest < 0.005, "{largest} m when {late} late with {delay}");
+        assert!(test.corrections.len() > rate * 2 / 3);
+        assert!(largest < 0.005, "{largest} m when {late} late with {delay} at {rate}");
     }
 }
 
@@ -394,36 +446,42 @@ fn goes_where_server_code_puts_it() {
 
 #[test]
 fn takes_late_inputs_only_for_a_while() {
-    let walk = |delay: u32| {
-        let mut test = Test::new([-10.0, 1.2, 0.0]);
-        for tick in 0..120 {
+    let walk = |rate: u32, late: f32| {
+        let mut test = Test::with_rate([-10.0, 1.2, 0.0], rate as usize);
+        let delay = (late * rate as f32) as u32;
+        let packet = rate / 10; // steps in each
+        for tick in 0..rate * 2 {
             // From the first moment on, so that it is one who predicts.
             if tick == 0 {
                 test.send(0, 1, 0.0);
-            } else if tick % 6 == 0 && tick >= delay {
-                test.send(tick - delay + 1, 6, 1.0);
+            } else if tick % packet == 0 && tick >= delay {
+                test.send(tick - delay + 1, packet as usize, 1.0);
             }
             test.server.tick();
         }
         (test.place()[0] + 10.0, test.stats().0)
     };
-    let (in_time, lost) = walk(12);
-    assert!(in_time > 7.0 && lost == 0, "{in_time} m, {lost} lost");
-    let (too_late, lost) = walk(30);
-    assert!(too_late < 0.5 && lost > 60, "{too_late} m, {lost} lost");
+    for rate in [60, 30] {
+        let (in_time, lost) = walk(rate, 0.2);
+        assert!(in_time > 7.0 && lost == 0, "{in_time} m, {lost} lost at {rate}");
+        let (too_late, lost) = walk(rate, 0.5);
+        assert!(too_late < 0.5 && lost > u64::from(rate), "{too_late} m, {lost} lost at {rate}");
+    }
 }
 
 #[test]
 fn nobody_gets_more_steps_than_time_has_passed() {
-    let mut test = Test::new([-15.0, 1.2, 0.0]);
-    for tick in 0..60 {
-        // All at once, repeated, and far ahead.
-        test.send(tick, 1000, 1.0);
-        test.send(tick, 30, 1.0);
-        test.server.tick();
+    for rate in RATES {
+        let mut test = Test::with_rate([-15.0, 1.2, 0.0], rate);
+        for tick in 0..rate as u32 {
+            // All at once, repeated, and far ahead.
+            test.send(tick, 1000, 1.0);
+            test.send(tick, 30, 1.0);
+            test.server.tick();
+        }
+        let way = test.place()[0] + 15.0;
+        assert!(way <= 5.0 + 0.01, "{way} m in a second with {rate} steps");
     }
-    let way = test.place()[0] + 15.0;
-    assert!(way <= 5.0 + 0.01, "{way} m in a second");
 }
 
 #[test]
@@ -446,10 +504,10 @@ fn is_thrown_by_server_code() {
 #[test]
 fn walks_and_pushes_without_a_server() {
     let mut page = Page::new(movements(), &Packages::default());
-    for (path, bytes) in files() {
+    for (path, bytes) in files(RATES[0]) {
         page.add_file(&path, bytes);
     }
-    page.start(SCENE).unwrap();
+    page.start(SCENE, TickRate::default()).unwrap();
     let spawn = |id: u32, more: Value| -> SpawnData {
         let mut data = json!({
             "id": id, "owner": 0, "authority": "server", "position": [0, 1.2, 0],

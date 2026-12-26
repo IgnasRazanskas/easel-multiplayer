@@ -31,6 +31,7 @@ mod server;
 
 pub use app::App;
 pub use easel_net::{transport, Relay, ServerTransport};
+#[allow(deprecated)]
 pub use easel_net_core::{
     json, math, movement, Authority, Behaviour, Component, Config, Game, Movement, Movements,
     Mover, ObjectId, Package, Packages, Path, PlayerId, PlayerInfo, Pose, RayHit, Result, Scope,
@@ -44,4 +45,5 @@ pub mod page {
     pub use easel_movements::movements;
     pub use easel_net::SpawnData;
     pub use easel_net_core::page::Page;
+    pub use easel_net_core::TickRate;
 }

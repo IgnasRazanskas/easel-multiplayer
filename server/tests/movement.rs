@@ -4,7 +4,7 @@
 //! After a change that is meant to move characters in another way, this writes new places:
 //! `UPDATE_PLACES=1 cargo test --test movement`. Then run the other test too.
 
-use easel_net_server::page::{movements, Page, SpawnData};
+use easel_net_server::page::{movements, Page, SpawnData, TickRate};
 use easel_net_server::{Authority, Packages, Value};
 use std::fs;
 use std::path::PathBuf;
@@ -19,15 +19,20 @@ fn read(name: &str) -> Vec<u8> {
 
 #[test]
 fn gets_to_the_same_places_as_in_a_page() {
+    walk(60, "places.json");
+}
+
+fn walk(rate: u32, file: &str) {
+    let steps = TickRate::new(rate.into());
     let mut page = Page::new(movements(), &Packages::default());
     page.add_file("Main.scene.json", read("Main.scene.json"));
     page.add_file("Player.prefab.json", read("Player.prefab.json"));
     assert_eq!(
-        page.start("Main.scene.json").unwrap(),
+        page.start("Main.scene.json", steps).unwrap(),
         ["assets/Terrain.mesh.glb"]
     );
     page.add_file("assets/Terrain.mesh.glb", read("Terrain.mesh.glb"));
-    assert!(page.start("Main.scene.json").unwrap().is_empty());
+    assert!(page.start("Main.scene.json", steps).unwrap().is_empty());
     let object = |id: u32, position: [f32; 3]| SpawnData {
         id,
         owner: 0,
@@ -63,12 +68,12 @@ fn gets_to_the_same_places_as_in_a_page() {
             if step % 3 == 0 {
                 // Here and there, as if the server said so 20 times a second.
                 let x = ((step / 3) % 200) as f32 * 0.05 - 5.0;
-                let time = f64::from(step) / 60.0;
+                let time = f64::from(step) / f64::from(rate);
                 page.see(CRATE, time, ([x.abs(), 0.5, 4.0], [0.0, 0.0, 0.0, 1.0]));
             }
             page.advance(PLAYER, input);
             step += 1;
-            if step % 60 == 0 {
+            if step % rate == 0 {
                 let (position, rotation) = page.show(PLAYER, 1.0, 1.0, 0.0).unwrap();
                 let numbers = position.iter().chain(&rotation);
                 places.push(
@@ -80,7 +85,7 @@ fn gets_to_the_same_places_as_in_a_page() {
         }
     }
     let places = format!("{:#}\n", Value::from(places));
-    let file = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../test/course/places.json");
+    let file = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../test/course").join(file);
     if std::env::var_os("UPDATE_PLACES").is_some() {
         fs::write(&file, &places).unwrap();
     }

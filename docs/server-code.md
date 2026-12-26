@@ -312,7 +312,7 @@ fn opens() {
     let door = server.world().scene_object("door").unwrap(); // its id in tests/public/scenes/Main.scene.json
     ada.call(door, "doors/push", Value::Null, RpcTarget::Server);
     for _ in 0..4 {
-        server.tick(); // changes are sent every third tick
+        server.tick(); // with 60 ticks and 20 packets a second, changes are sent every third tick
     }
     ada.poll();
     assert_eq!(ada.object(door).unwrap().vars["doors/isOpen"], true);

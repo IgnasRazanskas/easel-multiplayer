@@ -5,7 +5,7 @@ use easel_net::{
     ClientMessage, Error, Packet, PeerId, PlayerId, PlayerInfo, ServerEvent, ServerMessage,
     ServerTransport, Transform, Value, PROTOCOL_VERSION,
 };
-use easel_net_core::{Code, Config, Hears, Simulation, World, STEP, TICK_RATE};
+use easel_net_core::{Code, Config, Hears, Simulation, World};
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -45,6 +45,8 @@ pub struct Server {
     packer: Packer<Link>,
     last_player: PlayerId,
     max_players: usize,
+    /// Seconds that a step takes.
+    dt: f32,
     send_rate: u32,
     until_send: f32,
 }
@@ -55,8 +57,17 @@ impl Server {
         code: &Code,
         transports: Vec<Box<dyn ServerTransport>>,
     ) -> Result<Self, Error> {
+        let simulation = Simulation::new(config, code)?;
+        let tick_rate = simulation.world().tick_rate();
+        if config.send_rate > tick_rate {
+            println!(
+                "The game takes {tick_rate} steps in a second, so changes are sent {tick_rate} times and not {}. \
+                 Lower \"sendRate\" in server.json",
+                config.send_rate
+            );
+        }
         Ok(Self {
-            simulation: Simulation::new(config, code)?,
+            simulation,
             transports,
             connections: HashMap::new(),
             links: BTreeMap::new(),
@@ -65,7 +76,8 @@ impl Server {
             packer: Packer::new(),
             last_player: 0,
             max_players: config.max_players,
-            send_rate: config.send_rate.clamp(1, TICK_RATE),
+            dt: 1.0 / tick_rate as f32,
+            send_rate: config.send_rate.clamp(1, tick_rate),
             until_send: 0.0,
         })
     }
@@ -84,9 +96,10 @@ impl Server {
         self.transports.iter().flat_map(|t| t.addresses()).collect()
     }
 
-    /// Runs at 60 ticks a second for as long as it is told to.
+    /// Runs in time with the clock, with as many ticks in a second as [`World::tick_rate`] says, for as long as it
+    /// is told to.
     pub fn run(&mut self, mut is_wanted: impl FnMut() -> bool) {
-        let tick = Duration::from_secs_f32(STEP);
+        let tick = Duration::from_secs_f32(self.dt);
         let mut next = Instant::now();
         while is_wanted() {
             self.tick();
@@ -100,15 +113,15 @@ impl Server {
         }
     }
 
-    /// Goes on by 1/60 of a second.
+    /// Goes on by one step.
     pub fn tick(&mut self) {
         self.send_packed();
         self.receive();
         self.simulation.tick();
 
-        self.until_send -= STEP;
+        self.until_send -= self.dt;
         // Half a tick of tolerance, because adding up steps is not exact.
-        if self.until_send <= STEP / 2.0 {
+        if self.until_send <= self.dt / 2.0 {
             self.until_send += 1.0 / self.send_rate as f32;
             self.simulation.send_vars();
             self.flush();
@@ -278,7 +291,7 @@ impl Server {
         let welcome = ServerMessage::Welcome {
             version: PROTOCOL_VERSION,
             player,
-            tick_rate: TICK_RATE,
+            tick_rate: self.world().tick_rate(),
             send_rate: self.send_rate,
             precision: self.world().precision().metres(),
             scene: self.world().scene().to_string(),

@@ -2,11 +2,12 @@ use crate::config::Config;
 use crate::kinds::{state_of_script, Kinds, Made};
 use crate::level::Level;
 use crate::loader::{Loader, Planned, Source};
-use crate::map::{seconds, Map, Tick, Track};
+use crate::map::{Map, Tick, Track};
 use crate::movement::{words_of, Data, Path};
 use crate::page::code_of;
-use crate::physics::{Body, BodyParts, Physics, Touch, STEP};
+use crate::physics::{Body, BodyParts, Physics, Touch};
 use crate::predicted::Predicted;
+use crate::rate::TickRate;
 use crate::scene::{BodyType, NetworkObject, Pose};
 use crate::views::{Thing, View, Views};
 use easel_net::math::{
@@ -215,6 +216,7 @@ struct Sent {
 /// Objects have numbers that are never used again. It is no error to use one that is gone: changes
 /// do nothing, and what is asked about it is zero or [`Value::Null`].
 pub struct World {
+    rate: TickRate,
     loader: Loader,
     scene: String,
     /// What takes its place at the end of this step.
@@ -247,21 +249,28 @@ pub struct World {
 }
 
 impl World {
-    pub(crate) fn new(config: &Config, level: Level, kinds: Kinds) -> Self {
-        Self::after(config, level, kinds, 0)
+    pub(crate) fn new(config: &Config, level: Level, kinds: Kinds, rate: TickRate) -> Self {
+        Self::after(config, level, kinds, rate, 0)
     }
 
     /// * `last_id` - The highest number that an object had before.
-    fn after(config: &Config, level: Level, kinds: Kinds, last_id: ObjectId) -> Self {
+    fn after(
+        config: &Config,
+        level: Level,
+        kinds: Kinds,
+        rate: TickRate,
+        last_id: ObjectId,
+    ) -> Self {
         let mut world = Self {
+            rate,
             loader: level.loader,
             scene: level.path,
             next: None,
             player_prefab: config.player_prefab.clone(),
-            physics: Physics::new(level.gravity),
+            physics: Physics::new(level.gravity, rate),
             kinds,
             map: None,
-            late_steps: (config.late_inputs.clamp(0.0, 1.0) / STEP).round() as Tick,
+            late_steps: rate.steps(config.late_inputs.clamp(0.0, 1.0)),
             precision: Precision::of(config.precision),
             objects: BTreeMap::new(),
             players: BTreeMap::new(),
@@ -307,7 +316,7 @@ impl World {
         let Some(level) = self.next.take() else {
             return;
         };
-        let mut world = Self::after(config, *level, self.kinds.clone(), self.last_id);
+        let mut world = Self::after(config, *level, self.kinds.clone(), self.rate, self.last_id);
         world.loading = std::mem::take(&mut self.loading);
         world.loading.append(&mut self.players);
         *self = world;
@@ -317,7 +326,17 @@ impl World {
 
     /// Seconds since the scene started.
     pub fn time(&self) -> f64 {
-        self.tick as f64 * f64::from(STEP)
+        self.tick as f64 * f64::from(self.rate.dt())
+    }
+
+    /// Steps per second: `tickRate` in `public/game-settings.json`, for as long as the server runs. Each step
+    /// takes the `dt` that functions such as [`crate::Game::tick`] get.
+    pub fn tick_rate(&self) -> u32 {
+        self.rate.per_second()
+    }
+
+    pub(crate) fn rate(&self) -> TickRate {
+        self.rate
     }
 
     /// How exactly games hear where things are.
@@ -675,7 +694,7 @@ impl World {
                 self.physics.teleport(body, position, rotation);
             }
             if object.is_moved_by_owner() {
-                object.deaf_until = self.tick as f64 * f64::from(STEP) + TELEPORT_TIME;
+                object.deaf_until = self.tick as f64 * f64::from(self.rate.dt()) + TELEPORT_TIME;
                 let message = ServerMessage::Teleport {
                     id,
                     position,
@@ -925,7 +944,7 @@ impl World {
             Some(Made::Movement(_)) if part.character.is_none() => "needs a Character Controller",
             Some(Made::Movement(movement)) => {
                 let place = (part.pose.position, part.pose.rotation);
-                let predicted = Predicted::new(movement, self.tick as Tick, place);
+                let predicted = Predicted::new(movement, self.tick as Tick, place, self.rate);
                 return Some(Drive::Character(predicted));
             }
             Some(Made::Path(path)) => return Some(Drive::Path(path, part.pose)),
@@ -943,7 +962,7 @@ impl World {
             if !new.iter().any(is_driven) {
                 return;
             }
-            match Map::new(&mut self.loader, &self.scene) {
+            match Map::new(&mut self.loader, &self.scene, self.rate) {
                 Ok(map) => self.map = Some(map),
                 Err(error) => return eprintln!("Nothing is predicted: {error}"),
             }
@@ -1332,7 +1351,7 @@ impl World {
 
     /// Lets physics go on by one tick.
     pub(crate) fn step(&mut self) {
-        let next = seconds(self.tick as Tick + 1);
+        let next = self.rate.seconds(self.tick as Tick + 1);
         for object in self.objects.values_mut() {
             if let Some(Drive::Path(path, start)) = &object.drive {
                 object.pose = path.place(start, &object.vars, next);

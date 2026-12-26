@@ -274,7 +274,7 @@ Most games need none of this. It is for paths, and for those who want to write a
 flies, as more code in the same file:
 
 ```rust
-use easel_net_core::{Mover, Movement, STEP};
+use easel_net_core::{Mover, Movement};
 
 easel_net_core::data! {
     /// What the next step depends on, beside where it is.
@@ -305,16 +305,18 @@ impl Movement for Fly {
         // Whatever arrives here, nobody gets faster than this.
         let (x, z) = (input.x.clamp(-1.0, 1.0), input.z.clamp(-1.0, 1.0));
         let has_fuel = state.fuel_used < 5.0;
+        let dt = mover.dt();
         let y = if input.up && has_fuel { 1.0 } else { -0.5 };
         if input.up && has_fuel {
-            state.fuel_used += STEP;
+            state.fuel_used += dt;
         } else if mover.is_grounded() {
             state.fuel_used = 0.0;
         }
         let wanted = math::scale([x, y, z], self.speed);
-        state.velocity = math::add(state.velocity, math::scale(math::sub(wanted, state.velocity), 0.1));
+        // Faster by a part of what is missing: a tenth in a step of 1/60 of a second, and a fifth in one of 1/30.
+        state.velocity = math::add(state.velocity, math::scale(math::sub(wanted, state.velocity), 6.0 * dt));
         mover.set_push_force(100.0);
-        mover.walk(math::scale(state.velocity, STEP));
+        mover.walk(math::scale(state.velocity, dt));
     }
 }
 ```
@@ -330,11 +332,13 @@ Controller and a Collider. `crates/easel-net-core/src/walk.rs` is the ready-made
 | `is_grounded()`            | Whether it stood on something after the last `walk`, also that of the step before                                                                    |
 | `gravity()`, `up()`        | Metres per second squared, with the Gravity Scale of the Character Controller, and the direction against it                                          |
 | `set_push_force(newton)`   | How hard it pushes. 0 at the start of each step                                                                                                      |
+| `dt()`                     | Seconds that a step takes: 1/60, or 1/30 with a [Tick rate](multiplayer.md#tick-rate) of 30                                                          |
 
 The rules, which keep both sides together:
 
-- `step` is always 1/60 of a second, `STEP`. It often runs again for the same moment, so it only moves the character and changes the state: no messages, no
-  files, no counters somewhere else.
+- `step` goes on by `mover.dt()` seconds, which never changes while a game runs. It often runs again for the same moment, so it only moves the character
+  and changes the state: no messages, no files, no counters somewhere else. Older code uses the constant `STEP`, 1/60, which is wrong in a game with 30 steps
+  a second. The compiler warns of it.
 - **No randomness, no clock, no `HashMap` that you go through, no `static`.** All that a step depends on is the place, the state, the input and what
   `mover` says.
 - **No `sin`, `cos`, `tan`, `powf` or `exp` of Rust**: these give other digits on other computers. `easel_net_core::math` has `sin_cos` and rotations that do not, and

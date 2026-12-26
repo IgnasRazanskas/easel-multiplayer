@@ -25,7 +25,7 @@ use std::path::Path;
 use std::rc::Rc;
 use std::time::Duration;
 
-/// How long scripts may run without a break. A step of the server is 1/60 of a second.
+/// How long scripts may run without a break. A step of the server is 1/60 or 1/30 of a second.
 const LIMIT: Duration = Duration::from_secs(1);
 /// Bytes that all scripts together may use.
 const MEMORY: usize = 256 * 1024 * 1024;
@@ -205,7 +205,9 @@ impl ScriptedSteps for Steps {
         if self.stopped.borrow().contains(&number) {
             return;
         }
-        let args = [f64::from(number), state.len() as f64, input.len() as f64].map(Arg::Number);
+        // As a whole number, so that scripts get exactly the same `dt` here and in the page.
+        let rate = f64::from(mover.tick_rate());
+        let args = [f64::from(number), state.len() as f64, input.len() as f64, rate].map(Arg::Number);
         let mut engine = self.engine.borrow_mut();
         let result = host::with_mover(mover, state, input, || engine.call("step", &args));
         drop(engine);
