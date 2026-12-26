@@ -25,8 +25,8 @@ const PORT: i32 = 0;
 const CALLBACK_TIME: Duration = Duration::from_millis(5);
 /// Packets taken from one connection at once, so that no connection keeps the others waiting.
 const MAX_AT_ONCE: usize = 256;
-/// Bytes that can wait for a player. Steam loses what is more, and has only 512 kB if nobody asks, which a
-/// player who joins a large game can fill at once.
+/// Bytes that can wait for the other side. Steam does not take what is more, and has only 512 kB if nobody asks,
+/// which a player who joins a large game can fill at once.
 const MAX_BEHIND: i32 = 8 * 1024 * 1024;
 
 /// The connection of this program to Steam.
@@ -66,12 +66,10 @@ impl Drop for Steam {
 
 impl Relay for Steam {
     fn host(&mut self) -> Result<Box<dyn ServerTransport>> {
-        let room = NetworkingConfigValue::SendBufferSize;
-        let room = NetworkingConfigEntry::new_int32(room, MAX_BEHIND);
         let listener = self
             .client
             .networking_sockets()
-            .create_listen_socket_p2p(PORT, [room])
+            .create_listen_socket_p2p(PORT, [room()])
             .map_err(|_| "Steam cannot host. Another game of this player may do so already.")?;
         let address = format!("{SCHEME}{}", self.client.user().steam_id().raw());
         // "Join Game" in the friends list of Steam starts the game of a friend with this.
@@ -85,6 +83,7 @@ impl Relay for Steam {
             address,
             connections: HashMap::new(),
             peers: HashMap::new(),
+            lost: Vec::new(),
             last_peer: 0,
         }))
     }
@@ -98,12 +97,13 @@ impl Relay for Steam {
         let connection = self
             .client
             .networking_sockets()
-            .connect_p2p(NetworkingIdentity::new_steam_id(host), PORT, [])
+            .connect_p2p(NetworkingIdentity::new_steam_id(host), PORT, [room()])
             .map_err(|_| "Steam cannot connect")?;
         Ok(Box::new(SteamClient {
             client: self.client.clone(),
             connection: Some(connection),
             is_connected: false,
+            is_lost: false,
         }))
     }
 }
@@ -113,13 +113,20 @@ fn parse_address(address: &str) -> Option<SteamId> {
     Some(SteamId::from_raw(id))
 }
 
-fn send(connection: &NetConnection, channel: Channel, packet: &[u8]) {
+fn room() -> NetworkingConfigEntry {
+    NetworkingConfigEntry::new_int32(NetworkingConfigValue::SendBufferSize, MAX_BEHIND)
+}
+
+/// False if a packet that has to arrive does not, because the other side is too far behind, the packet is larger
+/// than Steam takes, or the connection just ended. What follows would not fit to what is there without it, so
+/// the connection has to end then.
+#[must_use]
+fn send(connection: &NetConnection, channel: Channel, packet: &[u8]) -> bool {
     let flags = match channel {
         Channel::Reliable => SendFlags::RELIABLE_NO_NAGLE,
         Channel::Unreliable => SendFlags::UNRELIABLE_NO_NAGLE,
     };
-    // It fails if the connection just ended, which is told as an event.
-    let _ = connection.send_message(packet, flags);
+    connection.send_message(packet, flags).is_ok() || channel == Channel::Unreliable
 }
 
 fn receive(connection: &mut NetConnection) -> Vec<Vec<u8>> {
@@ -141,6 +148,8 @@ struct SteamServer {
     connections: HashMap<PeerId, NetConnection>,
     /// Who is connected. An account can be there once.
     peers: HashMap<SteamId, PeerId>,
+    /// Those that did not get something, which nobody was told yet.
+    lost: Vec<PeerId>,
     last_peer: PeerId,
 }
 
@@ -158,6 +167,7 @@ impl SteamServer {
 
 impl ServerTransport for SteamServer {
     fn poll(&mut self, events: &mut Vec<ServerEvent>) {
+        events.extend(self.lost.drain(..).map(ServerEvent::Disconnected));
         while let Some(event) = self.listener.try_receive_event() {
             match event {
                 // The server itself says who may join.
@@ -189,12 +199,16 @@ impl ServerTransport for SteamServer {
     }
 
     fn send(&mut self, peer: PeerId, channel: Channel, packet: &[u8]) {
-        if let Some(connection) = self.connections.get(&peer) {
-            send(connection, channel, packet);
+        let connection = self.connections.get(&peer);
+        if connection.is_some_and(|connection| !send(connection, channel, packet)) {
+            eprintln!("Steam does not take more for a player, so their connection ends");
+            self.disconnect(peer, "");
+            self.lost.push(peer);
         }
     }
 
     fn disconnect(&mut self, peer: PeerId, _reason: &str) {
+        self.lost.retain(|other| *other != peer);
         self.peers.retain(|_, other| *other != peer);
         if let Some(connection) = self.connections.remove(&peer) {
             close(connection);
@@ -216,6 +230,8 @@ struct SteamClient {
     client: Client,
     connection: Option<NetConnection>,
     is_connected: bool,
+    /// The host did not get something.
+    is_lost: bool,
 }
 
 impl ClientTransport for SteamClient {
@@ -244,7 +260,7 @@ impl ClientTransport for SteamClient {
                     | NetworkingConnectionState::Connected
             )
         );
-        if !is_open {
+        if !is_open || self.is_lost {
             let reason = if self.is_connected {
                 "The connection to the host was lost."
             } else {
@@ -257,7 +273,7 @@ impl ClientTransport for SteamClient {
 
     fn send(&mut self, channel: Channel, packet: &[u8]) {
         if let Some(connection) = self.connection.as_ref().filter(|_| self.is_connected) {
-            send(connection, channel, packet);
+            self.is_lost |= !send(connection, channel, packet);
         }
     }
 

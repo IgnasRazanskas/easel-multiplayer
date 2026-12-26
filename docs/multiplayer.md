@@ -659,7 +659,7 @@ These numbers are from one test on a fast desktop processor, with 50 bots and ab
   that on the side, so nobody else notices, also if all 50 join in the same moment.
 - The server needs about a third of its time, and no tick takes longer than it may. Objects at rest take turns to be sent again, in case a
   packet got lost: after about a second, and then twice as long each time, up to 16 seconds.
-- **Over Steam**, so many objects were not tried. 8 MB can wait for a player there, and Steam loses what is more.
+- **Over Steam**, so many objects were not tried. 8 MB can wait for a player there. If it is more, their connection ends.
 
 What the game costs in a browser with so many objects was not measured. So only give a Network Object to what changes and what all have to see the
 same: scenery needs none, and a Collider without one is an obstacle on the server too.
