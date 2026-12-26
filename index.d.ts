@@ -85,15 +85,18 @@ export class NetworkScript extends Script {
   readonly caller: NetworkPlayer | null;
 }
 export interface NetworkScript {
-  /** A rule that runs once, when the object is there. */
+  /** A rule that runs once, when the object is there. At the start of a scene, nobody is in it yet. */
   serverStart?(): void | Promise<void>;
   /** A rule that runs 60 times a second, before physics. */
   serverUpdate?(dt: number): void;
-  /** A rule that runs when the object is destroyed. */
+  /** A rule that runs when the object is destroyed, or when the game goes to another scene. */
   serverStop?(): void;
   /** A rule for when the object belongs to another player. 0 is nobody. */
   serverOwnerChanged?(owner: number, old: number): void;
-  /** A rule for when somebody joined. Someone who plays alone joins too. */
+  /**
+   * A rule for when the game of somebody has the scene: they joined, or arrive after `loadScene`. Someone who
+   * plays alone joins too.
+   */
   playerJoined?(player: NetworkPlayer): void;
   /** A rule for when somebody left. Prefabs that they own go away after it. */
   playerLeft?(player: NetworkPlayer): void;
@@ -214,6 +217,14 @@ export interface NetworkGame {
     prefab: object,
     options: { position: Vec3; prepare: (root: Entity) => void },
   ): Promise<Entity>;
+  loadScene(path: string): Promise<object>;
+  addScene(
+    scene: object,
+    options?: { prepare?: (root: Entity) => void | Promise<void> },
+  ): Promise<Entity>;
+  findScene(path: string): Promise<Entity> | null;
+  onLoadScene(listener: (path: string) => Promise<Entity> | null): void;
+  showLoading(path: string): () => void;
 }
 
 /** The connection to the server, at `app.network`. */
@@ -225,10 +236,17 @@ export class Network extends EventHandler {
   readonly isHost: boolean;
   readonly playerId: number;
   readonly players: ReadonlyMap<number, NetworkPlayer>;
+  /** The path of the scene that the server or the rules of this game run, below `public/`. */
   readonly scene: string | null;
+  /** Whether the scene of the server, or the next one of the rules, is on its way. */
+  readonly isLoading: boolean;
+  /** Only for rules: the players whose games still load the scene. They are not in `players` yet. */
+  readonly loading: ReadonlyMap<number, NetworkPlayer>;
   /** The names of the packages that have code on the server. Empty while offline. */
   readonly serverPackages: readonly string[];
-  /** The time of the server, in seconds. Lifts and doors that move by themselves go by it. */
+  /**
+   * The time of the server, in seconds since its scene started. Lifts and doors that move by themselves go by it.
+   */
   readonly time: number;
   /** Seconds that a message to the server and its answer take. */
   readonly latency: number;
@@ -241,6 +259,7 @@ export class Network extends EventHandler {
    * {@link connect}, after which it is null, as it is otherwise.
    */
   invite: string | null;
+  /** Joins a server. Loads its scene, unless that is there already, and resolves when everything in it is. */
   connect(address?: string, options?: JoinOptions): Promise<Network>;
   host(options?: HostOptions): Promise<HostedGame>;
   disconnect(): void;
@@ -275,6 +294,14 @@ export class Network extends EventHandler {
    * `server.json`. An entity is followed. Null: the player's own object, as at the start.
    */
   setView(player: NetworkPlayer | number, from: Entity | Vec3 | null): void;
+  /**
+   * Only for rules: moves all players to another scene, or to the same one from its start, after this step.
+   * They stay connected and keep their id, name and data. Everything else is new, also the rules. If it is
+   * called more than once in a step, the last call counts. Throws if a server cannot read the scene. A game
+   * that is played alone reads it after the call, and only prints what is wrong.
+   * @param path Below `public/`, such as `scenes/Arena.scene.json`.
+   */
+  loadScene(path: string): void;
   /** Tests replace this. */
   openSocket(url: string): WebSocket;
   /** This computer's clock, in seconds. Tests replace this. */

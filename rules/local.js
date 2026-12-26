@@ -480,7 +480,7 @@ export class LocalRules {
       send: (id, to, player, name, text) => {
         const args = JSON.parse(text);
         if (to === 'player' && player !== PLAYER) return undefined;
-        if (id === 0) return tryIt(() => this.network.told(name, args, 0));
+        if (id === 0) return tryIt(() => this.network.hear(name, args, 0));
         return act(id, ({ object }) => {
           if (to !== 'owner' || object.owner === PLAYER) tryIt(() => object.receive(name, args, 0));
         });

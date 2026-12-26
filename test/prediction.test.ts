@@ -129,6 +129,7 @@ async function join(predicted: string | undefined): Promise<NetworkObject> {
   socket.onopen();
   const about = { player: 1, sendRate: 20, precision: 0.0005, scene: SCENE, turn: 1, time: 100 };
   say({ t: 'welcome', ...about, players: [] });
+  await until(() => sent.some(({ t }) => t === 'entered'));
   const place = { position: [0, 1, 0], rotation: [0, 0, 0, 1], scale: [1, 1, 1] };
   const object = { id: 7, prefab: PLAYER, owner: 1, authority: 'server', ...place, vars: {} };
   say({ t: 'spawn', object: { ...object, predicted } });

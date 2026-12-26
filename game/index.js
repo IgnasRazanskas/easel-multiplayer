@@ -34,6 +34,7 @@ export function setup(app, game) {
     // Objects that are added in Easel during Play come with the same root. No server knows them.
     if (scenes.has(root)) return;
     scenes.add(root);
+    network.scenes.add(root);
     network.addSceneEntities(objects, entities, path);
   });
 

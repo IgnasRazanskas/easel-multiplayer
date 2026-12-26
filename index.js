@@ -16,6 +16,7 @@ import { nameOf } from './rules/marks.js';
 import { Movements } from './rules/movement.js';
 import { NetworkScript } from './rules/script.js';
 import { unpack } from './rules/values.js';
+import { isElsewhere, Scenes } from './scenes.js';
 
 export { NetworkScript };
 
@@ -471,7 +472,8 @@ const rotation = new Quat();
  * The connection of a game to its server, at `app.network`.
  *
  * Events: `connected`, `disconnected` (reason), `playerjoin` (player), `playerleave` (player),
- * `spawn` (entity), `far` (entity), `despawn` (entity) and `rpc:<name>` (args, from).
+ * `scenechange` (path), `sceneready` (path), `spawn` (entity), `far` (entity), `despawn` (entity) and
+ * `rpc:<name>` (args, from).
  */
 export class Network extends EventHandler {
   /** @type {'offline' | 'connecting' | 'online'} */
@@ -479,7 +481,7 @@ export class Network extends EventHandler {
   playerId = 0;
   /** Everyone in the game, by id: `{ id, name, data }`. */
   players = new Map();
-  /** The scene that the server runs, a path below `public/`. */
+  /** The scene that the server or the rules of this game run, a path below `public/`. */
   scene = null;
   /** The names of the packages that have code on the server. Empty while offline. */
   serverPackages = [];
@@ -514,8 +516,11 @@ export class Network extends EventHandler {
     /** The objects of the scene that can be spawned, by their id in the scene file. */
     this.sceneObjects = new Map();
     this.prefabs = new Map();
-    this.loading = new Set();
+    /** The prefabs that still load, or wait for the scene to start. */
+    this.spawning = new Set();
     this.waiting = [];
+    /** Calls for scripts of a scene that did not start yet. */
+    this.told = [];
     /** Packets that arrived while those before them are unpacked. Null if nothing is. */
     this.unpacking = null;
     this.connection = null;
@@ -523,6 +528,11 @@ export class Network extends EventHandler {
     this.offset = 0;
     /** Whether the server said yet what time it is, and how far it is. */
     this.isTimed = false;
+    /** When the clock of the server began anew, on that of this computer. */
+    this.timedSince = 0;
+    /** Whether the server told everything that is in its scene. */
+    this.knowsScene = false;
+    this.scenes = new Scenes(this, game);
     this.prediction = new Prediction(this);
     /** What decides if this game is played alone. */
     this.rules = new LocalRules(this, game);
@@ -532,6 +542,7 @@ export class Network extends EventHandler {
     app.once('destroy', () => {
       app.off('update', this.update, this);
       this.disconnect();
+      this.scenes.cancel();
     });
   }
 
@@ -553,7 +564,7 @@ export class Network extends EventHandler {
     return performance.now() / 1000;
   }
 
-  /** The time of the server, in seconds since it started. */
+  /** The time of the server, in seconds since its scene started. */
   get time() {
     if (this.rules.isActive) return this.rules.clock;
     return this.prediction.localTime ?? this.now() + this.offset;
@@ -568,13 +579,19 @@ export class Network extends EventHandler {
     return this.state === 'online';
   }
 
+  /** Whether the scene of the server, or the next one of the rules, is on its way. */
+  get isLoading() {
+    return this.scenes.trip !== null;
+  }
+
   /** Whether the server runs on this computer, started by {@link host}. */
   get isHost() {
     return this.hosting !== null;
   }
 
   /**
-   * Joins a game. Resolves when everything in it is there.
+   * Joins a game. Loads the scene of the server if it is not there already, and resolves when everything in it
+   * is.
    * @param {string} [address] - `ws://` or `wss://` and a host, or the address that a relay such as
    *   Steam gave the host, for example `steam://76561197960287930`. The same code works for all.
    */
@@ -653,7 +670,7 @@ export class Network extends EventHandler {
   }
 
   /** A call that is about no object. That of a rule can have entities and vectors in it. */
-  told(name, args, from) {
+  hear(name, args, from) {
     const entityOf = (id) => this.find(id) ?? null;
     this.fire(`rpc:${name}`, unpack(args, entityOf), from);
   }
@@ -671,6 +688,10 @@ export class Network extends EventHandler {
   broadcast = onlyRules('app.network.broadcast');
   kick = onlyRules('app.network.kick');
   setView = onlyRules('app.network.setView');
+  loadScene = onlyRules('app.network.loadScene');
+  get loading() {
+    return onlyRules('app.network.loading')();
+  }
 
   // --- The connection --------------------------------------------------------------------------
 
@@ -686,12 +707,10 @@ export class Network extends EventHandler {
       this.prediction.stop();
       this.rules.stop();
       this.state = 'connecting';
-      const connection = { socket, resolve, reject };
+      const connection = { socket, address, resolve, reject };
       this.connection = connection;
       const isCurrent = () => this.connection === connection;
-      connection.timer = setTimeout(() => {
-        if (isCurrent()) this.end(`${address} did not answer.`);
-      }, TIMEOUT * 1000);
+      this.expectAnswer();
       socket.onopen = () => {
         if (isCurrent()) this.send({ t: 'hello', version: PROTOCOL_VERSION, name, data });
       };
@@ -704,6 +723,19 @@ export class Network extends EventHandler {
     });
   }
 
+  /** Until {@link gotAnswer}. How long the game itself takes to load something does not matter. */
+  expectAnswer() {
+    const { connection } = this;
+    this.gotAnswer();
+    connection.timer = setTimeout(() => {
+      if (this.connection === connection) this.end(`${connection.address} did not answer.`);
+    }, TIMEOUT * 1000);
+  }
+
+  gotAnswer() {
+    clearTimeout(this.connection.timer);
+  }
+
   resolve(address) {
     if (!address.includes('://')) return `ws://${address}`;
     if (/^wss?:/.test(address)) return address;
@@ -712,26 +744,19 @@ export class Network extends EventHandler {
 
   end(reason) {
     const { connection, hosting, state } = this;
-    this.prediction.stop();
     Object.assign(this, { connection: null, hosting: null, state: 'offline', isTimed: false });
     this.unpacking = null;
     clearTimeout(connection?.timer);
     connection?.socket.close();
     hosting?.close();
-    const records = [...this.records.values()];
-    this.records.clear();
-    this.waiting = [];
-    for (const record of records) this.remove(record);
-    this.gone = null;
-    for (const object of this.sceneObjects.values()) {
-      if (object.isFar) object.despawned();
-      object.show();
-    }
+    this.leaveScene();
+    for (const object of this.sceneObjects.values()) object.show();
     this.players.clear();
     this.playerId = 0;
     this.latency = 0;
     this.scene = null;
     this.serverPackages = [];
+    this.scenes.leave();
     connection?.reject(new Error(reason));
     if (state === 'online') this.fire('disconnected', reason);
     this.rules.start(); // unless that led to another connection
@@ -802,6 +827,78 @@ export class Network extends EventHandler {
     for (const data of waiting) if (!isOver()) this.receive(data);
   }
 
+  // --- The scene -------------------------------------------------------------------------------
+
+  /**
+   * Goes to the scene that the server is in, and hears what is there.
+   * @param turn The number that the server gave it.
+   */
+  async enterScene(path, turn) {
+    const { connection } = this;
+    connection.turn = turn;
+    this.scene = path;
+    const isCurrent = () => this.connection === connection && connection.turn === turn;
+    try {
+      await this.scenes.go(path, {
+        canStay: this.state === 'connecting',
+        enter: () =>
+          new Promise((resolve) => {
+            connection.entered = resolve;
+            this.expectAnswer();
+            this.send({ t: 'entered', turn });
+          }),
+        settle: async () => {
+          // What is spawned from now on can come later.
+          while (this.spawning.size > 0) await Promise.all([...this.spawning]);
+        },
+      });
+    } catch (error) {
+      if (!isCurrent() || isElsewhere(error)) return;
+      console.error(`Could not load ${path}:`, error);
+      this.end(`The scene of the server cannot be loaded: ${error.message}`);
+      return;
+    }
+    if (!isCurrent()) return;
+    this.leaveOutRest();
+    if (this.state === 'online') {
+      this.fire('sceneready', path);
+      return;
+    }
+    this.state = 'online';
+    this.fire('connected');
+    connection.resolve(this);
+  }
+
+  /** The server goes elsewhere. Its scene is still there, and nothing that is said from now on is about it. */
+  changeScene({ scene, turn, time }) {
+    const { connection } = this;
+    this.gotAnswer();
+    this.scene = scene;
+    // Until the server answered, a joining game does not know the scene before either.
+    if (this.isOnline) this.fire('scenechange', scene);
+    if (this.connection !== connection) return; // a script had enough
+    this.leaveScene();
+    this.timedSince = this.now();
+    this.offset = time - this.timedSince;
+    this.isTimed = false;
+    this.nextPing = 0;
+    void this.enterScene(scene, turn);
+  }
+
+  /** Forgets all that the server said about its scene. */
+  leaveScene() {
+    this.prediction.stop();
+    const records = [...this.records.values()];
+    this.records.clear();
+    this.spawning = new Set();
+    this.waiting = [];
+    this.told = [];
+    this.knowsScene = false;
+    this.gone = null;
+    for (const record of records) this.remove(record);
+    for (const object of this.sceneObjects.values()) if (object.isFar) object.despawned();
+  }
+
   // --- Objects ---------------------------------------------------------------------------------
 
   addObject(entity, settings) {
@@ -831,7 +928,7 @@ export class Network extends EventHandler {
       if (record) {
         this.bind(record, object);
         this.waiting.push(record); // its scripts have not started yet
-      } else if (this.isOnline) this.leaveOut(object);
+      } else if (this.knowsScene) this.leaveOut(object);
     }
   }
 
@@ -848,8 +945,8 @@ export class Network extends EventHandler {
     }
     const task = this.addSpawned(record)
       .catch((error) => console.error(`Could not spawn ${data.prefab}:`, error))
-      .finally(() => this.loading.delete(task));
-    this.loading.add(task);
+      .finally(() => this.spawning.delete(task));
+    this.spawning.add(task);
   }
 
   async addSpawned(record) {
@@ -863,6 +960,8 @@ export class Network extends EventHandler {
       this.prefabs.delete(data.prefab); // so the next one tries again
       throw error;
     }
+    // Its scripts can look for something in the scene.
+    if (this.scenes.isStarting) await this.scenes.trip.root.catch(() => undefined);
     if (record.isRemoved) return;
     const entity = await this.game.addPrefab(prefab, {
       position: new Vec3(...data.position),
@@ -913,22 +1012,18 @@ export class Network extends EventHandler {
     else object.hide(); // the server destroyed it before this player came
   }
 
-  async ready() {
-    const { connection } = this;
-    // What is spawned from now on can come later.
-    while (this.loading.size > 0) await Promise.all([...this.loading]);
-    if (this.connection !== connection || !connection) return;
-    clearTimeout(connection.timer);
-    this.state = 'online';
-    for (const object of this.sceneObjects.values()) if (!object.isSpawned) this.leaveOut(object);
-    this.fire('connected');
-    connection.resolve(this);
+  /** The objects of the scene that the server did not name. */
+  leaveOutRest() {
+    for (const object of this.sceneObjects.values()) {
+      if (!object.isSpawned && !object.isFar) this.leaveOut(object);
+    }
   }
 
   update(dt) {
     if (this.state === 'offline') return this.prediction.updateLocal(dt);
     const now = this.now();
     for (const record of this.waiting.splice(0)) record.replay();
+    if (!this.scenes.isStarting) for (const call of this.told.splice(0)) this.hear(...call);
     this.prediction.update();
     const time = this.renderTime;
     const objects = [...this.records.values()].flatMap(({ object }) => object ?? []);
@@ -994,18 +1089,21 @@ class SpawnRecord {
 const HANDLERS = {
   welcome(network, { player, sendRate, precision, scene, turn, time, players, packages = [] }) {
     network.playerId = player;
-    network.scene = scene;
     network.serverPackages = packages;
     network.sendInterval = 1 / sendRate;
     network.precision = precision;
     network.offset = time - network.now();
     network.players = new Map(players.map((other) => [other.id, other]));
-    network.send({ t: 'entered', turn });
+    network.gotAnswer();
+    void network.enterScene(scene, turn);
   },
+  scene: (network, message) => network.changeScene(message),
   reject: (network, { reason }) => network.end(reason),
   ready(network, { gone }) {
     network.gone = gone ? new Set(gone) : null;
-    void network.ready();
+    network.knowsScene = true;
+    network.gotAnswer();
+    network.connection.entered();
   },
   join(network, { player }) {
     network.players.set(player.id, player);
@@ -1055,10 +1153,13 @@ const HANDLERS = {
     });
   },
   rpc(network, { id, name, args, from }) {
-    if (id === 0) network.told(name, args, from);
+    const { scenes, told } = network;
+    if (id === 0 && (scenes.isStarting || told.length > 0)) told.push([name, args, from]);
+    else if (id === 0) network.hear(name, args, from);
     else network.records.get(id)?.run((object) => object.receive(name, args, from));
   },
   pong(network, { time, server }) {
+    if (time < network.timedSince) return; // it can be about the time in the scene before
     const latency = network.now() - time;
     network.latency = network.latency ? network.latency * 0.8 + latency * 0.2 : latency;
     network.setTime(server + latency / 2 - network.now());

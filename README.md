@@ -58,6 +58,7 @@ Easel offers to add this package when it opens them. See
 | Folder or file                  | What is in it                                                                    |
 | ------------------------------- | -------------------------------------------------------------------------------- |
 | `index.js`                      | The connection of a game, and what games import from `easel-net`                 |
+| `scenes.js`                     | How a game gets to the scene of its server                                       |
 | `network-protocol.js`           | The messages, as in `server/crates/easel-net/src/message.rs`                     |
 | `game/`                         | Gives games `app.network` and the component                                      |
 | `components/`                   | The fields of the component in the Inspector                                     |

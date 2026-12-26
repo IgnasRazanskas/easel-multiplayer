@@ -57,6 +57,8 @@ interface Hooks {
   update?(component: unknown, data: object): void;
   remove?(component: unknown): void;
 }
+/** The scene of tests that need no name for it. */
+const MAIN = 'scenes/Main.scene.json';
 const OWN: ComponentDescription = { type: 'network-object', property: 'network' };
 interface NewEntities {
   kind: 'scene' | 'prefab';
@@ -73,11 +75,16 @@ export const bodyOf = (entity: Entity): FakeBody =>
  * As much of a game as this package needs, in the order in which Easel does things: entities, bodies,
  * components of packages, listeners, and then scripts.
  */
-export class FakeGame implements NetworkGame {
+export class FakeGame {
   private readonly components: { about: ComponentDescription; hooks: Hooks }[] = [];
   private readonly bodies: FakeBody[] = [];
   private readonly paths = new WeakMap<object, string>();
   private readonly listeners: ((added: NewEntities) => void)[] = [];
+  private readonly providers: Parameters<NetworkGame['onLoadScene']>[0][] = [];
+  /** The scenes that are there or being loaded, by their paths. */
+  private readonly scenes = new Map<string, Promise<Entity>>();
+  /** What the loading screen did, in order. */
+  readonly shown: string[] = [];
 
   constructor(private readonly app: Application) {
     this.start(setup, [OWN]);
@@ -92,7 +99,14 @@ export class FakeGame implements NetworkGame {
   start(setup: (app: Application, game: never) => void, types: ComponentDescription[]): void {
     const { app } = this;
     const game = {
-      ...{ loadPrefab: this.loadPrefab, addPrefab: this.addPrefab },
+      ...{ loadPrefab: this.loadPrefab, addPrefab: this.addPrefab, loadScene: this.loadPrefab },
+      ...{ addScene: this.addFile, findScene: this.findScene },
+      onLoadScene: (listener: (typeof this.providers)[number]) =>
+        void this.providers.push(listener),
+      showLoading: (path: string) => {
+        this.shown.push(`show ${path}`);
+        return () => void this.shown.push(`hide ${path}`);
+      },
       addToApp: (name: string, value: unknown) => Object.assign(app, { [name]: value }),
       addComponent: (type: string, hooks: Hooks) => {
         const about = types.find((one) => one.type === type);
@@ -126,18 +140,60 @@ export class FakeGame implements NetworkGame {
     return entity;
   };
 
+  /** What scripts of the game use, with a path. */
+  async loadScene(path: string): Promise<Entity> {
+    for (const provider of this.providers) {
+      const root = provider(path);
+      if (root) return root;
+    }
+    return this.track(path, (async () => this.addFile(await this.loadPrefab(path)))());
+  }
+
+  readonly findScene: NetworkGame['findScene'] = (path) => this.scenes.get(path) ?? null;
+
+  readonly addFile: NetworkGame['addScene'] = (scene, { prepare } = {}) => {
+    const path = this.paths.get(scene) ?? null;
+    const { objects } = scene as { objects: SceneObject[] };
+    const add = async (): Promise<Entity> => {
+      await Promise.resolve(); // its files load
+      const { root, entities } = this.create(objects);
+      this.addComponents(objects, entities);
+      try {
+        await prepare?.(root);
+      } catch (error) {
+        root.destroy();
+        throw error;
+      }
+      this.report({ kind: 'scene', path, objects, entities, root });
+      root.enabled = true;
+      return root;
+    };
+    return this.track(path, add());
+  };
+
+  private track(path: string | null, loading: Promise<Entity>): Promise<Entity> {
+    if (path === null) return loading;
+    const forget = (): void => {
+      if (this.scenes.get(path) === loading) this.scenes.delete(path);
+    };
+    this.scenes.set(path, loading);
+    loading.then((root) => root.once('destroy', forget), forget);
+    return loading;
+  }
+
   /** The last entity with a name. */
   find(name: string): Entity {
     return this.app.root.find('name', name).at(-1) as Entity;
   }
 
   /** @param root The scene that someone adds the objects to in Easel during Play. */
-  addScene(objects: SceneObject[], root?: Entity, path: string | null = null): Entity {
+  addScene(objects: SceneObject[], root?: Entity, path: string | null = MAIN): Entity {
     const added = this.create(objects);
     this.addComponents(objects, added.entities);
     const { entities } = added;
     this.report({ kind: 'scene', path, objects, entities, root: root ?? added.root });
     added.root.enabled = true;
+    if (!root) void this.track(path, Promise.resolve(added.root));
     return added.root;
   }
 

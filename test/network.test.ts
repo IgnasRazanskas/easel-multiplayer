@@ -5,56 +5,14 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import {
   NetworkScript,
   type Network,
+  type NetworkGame,
   type NetworkObject,
   type NetworkObjectScope,
 } from '../index.js';
-import {
-  decodePacket,
-  encodeMessage,
-  encodeTransforms,
-  PACKED,
-  unpackMessages,
-  type NetworkTransform,
-} from '../network-protocol.js';
+import { decodePacket, encodeTransforms, PACKED, unpackMessages } from '../network-protocol.js';
 import vectors from '../server/crates/easel-net/tests/protocol-vectors.json';
 import { bodyOf, FakeGame, type SceneObject } from './fake-game';
-
-type Message = Record<string, unknown>;
-
-/** Plays the server at the other end of a socket. */
-class FakeSocket {
-  readyState = 0;
-  sent: Message[] = [];
-  transforms: NetworkTransform[] = [];
-  onopen?: () => void;
-  onmessage?: (event: { data: Uint8Array }) => void;
-  onclose?: (event: { reason: string }) => void;
-  constructor(readonly url: string) {}
-
-  open(): void {
-    this.readyState = 1;
-    this.onopen?.();
-  }
-  send(packet: Uint8Array): void {
-    const { message, transforms } = decodePacket(packet);
-    if (message) this.sent.push(message);
-    else this.transforms.push(...(transforms ?? []));
-  }
-  say(...messages: Message[]): void {
-    for (const message of messages) this.onmessage?.({ data: encodeMessage(message) });
-  }
-  move(time: number, ...transforms: NetworkTransform[]): void {
-    for (const data of encodeTransforms(time, transforms)) this.onmessage?.({ data });
-  }
-  close(reason = ''): void {
-    if (this.readyState === 3) return;
-    this.readyState = 3;
-    this.onclose?.({ reason });
-  }
-  last(type: string): Message | undefined {
-    return this.sent.findLast(({ t }) => t === type);
-  }
-}
+import { FakeSocket, type Message } from './fake-socket';
 
 let app: Application;
 let game: FakeGame;
@@ -118,13 +76,14 @@ beforeEach(() => {
     return socket as unknown as WebSocket;
   };
   const prefab = { format: 'easel-prefab', version: 1, objects: [player] };
-  vi.stubGlobal('fetch', (url: string) =>
-    Promise.resolve(
-      String(url).endsWith('Player.prefab.json')
-        ? new Response(JSON.stringify(prefab))
-        : new Response('', { status: 404 }),
-    ),
-  );
+  const files: Record<string, object> = {
+    'prefabs/Player.prefab.json': prefab,
+    'scenes/Main.scene.json': { objects: [] },
+  };
+  vi.stubGlobal('fetch', async (path: string) => {
+    const file = files[path];
+    return new Response(JSON.stringify(file), { status: file ? 200 : 404 });
+  });
   // Says what a script knows about the network when it starts.
   app.scripts.add(
     class Probe extends Script {
@@ -214,8 +173,8 @@ it('unpacks what was there, and lets what comes after it wait', async () => {
   const socket = sockets.at(-1)!;
   socket.open();
   socket.say(welcome);
-  socket.onmessage!({ data: pack([playerOf(7, 1), playerOf(8, 2)]) });
-  socket.onmessage!({ data: pack([playerOf(9, 0)]) });
+  socket.deliver(pack([playerOf(7, 1), playerOf(8, 2)]));
+  socket.deliver(pack([playerOf(9, 0)]));
   // At once, before anything is unpacked.
   socket.say({ t: 'vars', id: 7, vars: { health: 5 } }, { t: 'despawn', id: 8 });
   socket.move(101, { id: 9, position: [4, 0, 0], rotation: [0, 0, 0, 1] });
@@ -236,7 +195,7 @@ it('leaves a server whose packets are broken, or have no end', async () => {
     const socket = sockets.at(-1)!;
     socket.open();
     socket.say(welcome);
-    socket.onmessage!({ data });
+    socket.deliver(data);
     const { message } = await joined.then(
       () => new Error('It joined'),
       (error: Error) => error,
@@ -252,7 +211,7 @@ it('leaves a server whose packets are broken, or have no end', async () => {
   const socket = sockets.at(-1)!;
   socket.open();
   socket.say(welcome);
-  socket.onmessage!({ data: pack([playerOf(7, 1)]) });
+  socket.deliver(pack([playerOf(7, 1)]));
   network.disconnect();
   await expect(joined).rejects.toThrow('Disconnected');
   await new Promise((resolve) => setTimeout(resolve, 50));
@@ -543,7 +502,7 @@ it('tells what is far away from what is gone', async () => {
   }
 });
 
-it('spawns objects of a scene that loads after joining', async () => {
+it('spawns objects of another scene that the game loads after joining', async () => {
   await join(spawned(3, { scene: 'Crate', position: [0, 2, 0] }));
   const gone = object('Gone', { type: 'network-object' });
   game.addScene([crate, gone]);
@@ -623,7 +582,9 @@ it('finds its companion and the friend to join in a desktop app', async () => {
   });
   vi.resetModules();
   const { Network: InApp } = await import('../index.js');
-  const inApp = new InApp(app, game);
+  let given: NetworkGame | undefined;
+  game.start((_, own) => (given = own), []);
+  const inApp = new InApp(app, given!);
   inApp.openSocket = network.openSocket;
   const { invite } = inApp;
   inApp.connect(invite!).catch(() => undefined);
