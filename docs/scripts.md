@@ -87,7 +87,10 @@ seen by rules. Use `@synced` for what both need.
 ### Synced fields
 
 - Rules change them like any field: `this.sitter = 3`, `this.items.push('key')`, `this.scores[id] += 1`. Easel finds out
-  by itself what changed and sends the field as a whole, about 20 times a second.
+  by itself what changed and sends only that, about 20 times a second. One item in a list of 100 takes about 60 bytes, however long the list is.
+  An item that moves to another place is sent again, and the others are not.
+- Numbers, texts and small lists or objects are always sent as a whole, and so are larger ones if nearly everything in them changed. A long
+  text is sent again for each letter, so keep one that grows, such as a chat, as a list of lines.
 - In games they can only be read. Setting one there prints an error and changes nothing.
 - Players who join later get them as they are then, and so do those who come near an object that was [too far away](multiplayer.md#only-what-is-near).
 - `<field>Changed(value, old)` runs in every game right after `postInitialize`, with the value of then and `undefined` as `old`.

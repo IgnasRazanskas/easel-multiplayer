@@ -175,9 +175,11 @@ Its events are listened to with `entity.network.on(name, callback)`:
 ### Variables
 
 Variables are the state of an object, such as health, a team or whether a door is open. A player who
-joins later gets them too. Values are anything that JSON can hold; a list or object is replaced as a
-whole. They are sent about 20 times a second, and only the newest value of each arrives. Read `vars`
-in `initialize`, and listen to `var:<name>` for changes.
+joins later gets them too. Values are anything that JSON can hold. `set` takes a whole list or object, also
+if only one item in it is another one. They are sent about 20 times a second, and only the newest value of
+each arrives. The server only sends what changed inside of a list or object, unless all of it is as short.
+The game of an owner always sends all of it. Read `vars` in `initialize`, and listen to `var:<name>` for
+changes: it always gives the whole value.
 
 ### Calls
 
