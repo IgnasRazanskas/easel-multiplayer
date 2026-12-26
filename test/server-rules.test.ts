@@ -35,6 +35,7 @@ const SCENE = {
     { id: 'Chair', components: [place(0, 0, 5), network, { type: 'script:chair' }, BAG] },
     { id: 'Runners', components: [place(0, 0, 0), network, { type: 'script:runners' }] },
     { id: 'Match', components: [place(0, 0, 0), network, { type: 'script:match' }] },
+    { id: 'Vase', components: [place(0, 0, 9), network] },
     { id: 'Floor', components: [floor, { type: 'collider' }] },
   ],
 };
@@ -129,6 +130,7 @@ const EXPECTED = [
   ...['joined', false, 'Ada', { color: 'red' }],
   ...['timer', true, 'begin', 4, 'Ada', 'Start', 'Ball', '[3, 1, 0]'],
   ...['ball', 4, true, 'land', 1, 'later', true, true, false, 'stop', true],
+  ...['Vase', 'gone', 'gone'],
 ];
 const ADA = { name: 'Ada', data: { color: 'red' } };
 
@@ -138,9 +140,15 @@ async function followTheScript(game: ReturnType<typeof createGame>): Promise<voi
   await play(() => arena.said.includes('timer'));
   arena.begin(4);
   await play(() => network.players.size === 1 && arena.heardHere.length === 1);
-  const isThere = (): boolean => app.root.findByName('Ball') !== null;
-  await play(isThere);
-  await play(() => arena.said.includes('stop') && !isThere());
+  const isThere = (name: string): boolean => !!app.root.findByName(name)?.enabled;
+  await play(() => isThere('Ball'));
+  const [ball, vase] = ['Ball', 'Vase'].map((name) => app.root.findByName(name) as Entity);
+  await play(() => arena.said.includes('stop') && !isThere('Ball'));
+  // Games can ask for what is not there anymore. With a server, one of the scene is only hidden.
+  arena.smash(vase!);
+  await play(() => arena.said.includes('Vase') && !isThere('Vase'));
+  for (const entity of [vase!, ball!]) arena.smash(entity);
+  await play(() => arena.said.length === EXPECTED.length);
   expect(saidBy(arena)).toEqual(EXPECTED);
   expect(arena.heardHere).toEqual(['ball']);
   const bag = bagOf(app.root.findByName('Chair') as Entity);

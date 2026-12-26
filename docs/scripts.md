@@ -124,8 +124,10 @@ open() {
 ### Values
 
 Synced fields and arguments can be numbers, texts, `true` and `false`, `null`, lists, plain objects, `Vec2`, `Vec3`, `Vec4`,
-`Quat`, `Color`, and entities with a Network Object component. They arrive as copies. An entity that is not there any more
-arrives as `null`. A `Map`, a `Set` and other classes cannot be sent.
+`Quat`, `Color`, and entities with a Network Object component. They arrive as copies. An entity that is not there any more,
+or that only this game has, arrives as `null`. So write `Entity | null` if someone else can be faster, for example when two
+players want the same item: a function that only takes `Entity` does not run then. A `Map`, a `Set` and other classes cannot
+be sent.
 
 ## Functions
 

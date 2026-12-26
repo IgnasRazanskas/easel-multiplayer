@@ -66,10 +66,11 @@ class GameHalf {
   }
 }
 
+/** The number of an entity. Rules get null for 0: it is gone, too far away, or was never theirs. */
 function idOf(value) {
   if (!(value instanceof Entity)) return undefined;
-  if (value.network?.id) return value.network.id;
-  if (value.network?.isFar) return 0; // rules get null, as for what is gone
+  // One that was destroyed has neither. One of the scene that a rule destroyed is only hidden.
+  if (value.network || !value.parent) return value.network?.id ?? 0;
   throw new Error(`“${value.name}” has no Network Object component, so rules do not know it.`);
 }
 

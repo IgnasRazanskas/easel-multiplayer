@@ -58,6 +58,7 @@ export class Arena extends NetworkScript {
       { name: 'player', type: 'number' },
       { name: 'what', type: 'Entity | Vec3 | null' },
     ]),
+    tag('smash', { server: '' }, [{ name: 'what', type: 'Entity | null' }]),
     tag('heard', { all: '' }, [{ name: 'text' }]),
   ];
   goal: Entity | null = null;
@@ -102,6 +103,12 @@ export class Arena extends NetworkScript {
   /** @server */
   show(player: number, what: Entity | Vec3 | null): void {
     this.app.network.setView(player, what);
+  }
+
+  /** @server */
+  smash(what: Entity | null): void {
+    this.said.push(what?.name ?? 'gone');
+    what?.destroy();
   }
 
   async later(ball: Entity): Promise<void> {
