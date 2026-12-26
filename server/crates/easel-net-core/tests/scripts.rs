@@ -2,8 +2,8 @@
 
 use easel_net::{ClientMessage, PlayerInfo, RpcTarget, ServerMessage, Vars};
 use easel_net_core::{
-    json, Code, Config, Contact, Game, ObjectId, Packages, PlayerId, Pose, Scripts, Simulation,
-    Spawn, Value, World,
+    json, Code, Config, Contact, Game, Hears, ObjectId, Packages, PlayerId, Pose, Scripts,
+    Simulation, Spawn, Value, View, World,
 };
 use std::sync::{Arc, Mutex};
 
@@ -70,6 +70,10 @@ fn transform(height: f32) -> Value {
 }
 
 fn game() -> (Simulation, Arc<Mutex<Vec<String>>>) {
+    game_with(&Config::default())
+}
+
+fn game_with(config: &Config) -> (Simulation, Arc<Mutex<Vec<String>>>) {
     let network = json!({ "type": "network-object", "authority": "owner" });
     let scene = json!({
         "scripts": { "chair": { "attributes": { "height": { "type": "number", "default": 1 } } } },
@@ -88,7 +92,7 @@ fn game() -> (Simulation, Arc<Mutex<Vec<String>>>) {
     code.set_scripts(move |_| Ok(Some(Box::new(Heard(given.clone())))));
     let files = [(SCENE, scene), (PREFAB, prefab)];
     let files = files.map(|(path, json)| (path.to_string(), json.to_string().into_bytes()));
-    let mut game = Simulation::with_files(&Config::default(), &code, files).unwrap();
+    let mut game = Simulation::with_files(config, &code, files).unwrap();
     game.add_player(PlayerInfo {
         id: 1,
         name: "Ada".into(),
@@ -144,7 +148,7 @@ fn announces_a_spawn_with_what_its_scripts_set() {
     let vars = |wanted: ObjectId| {
         let of_it = |message| match message {
             ServerMessage::Spawn { object } if object.id == wanted => Some(object.vars),
-            ServerMessage::Vars { id, vars } if id == wanted => Some(vars),
+            ServerMessage::Vars { id, vars, .. } if id == wanted => Some(vars),
             _ => None,
         };
         said.clone().filter_map(of_it).collect::<Vec<_>>()
@@ -153,6 +157,35 @@ fn announces_a_spawn_with_what_its_scripts_set() {
     assert_eq!(vars(other), [set.clone()]);
     // The call came first, so games have to hear of the variable after it.
     assert_eq!(vars(bag), [Vars::new(), set]);
+}
+
+#[test]
+fn tells_a_player_each_change_of_something_new_once() {
+    let config = Config { view_distance: 10.0, ..Config::default() };
+    let (mut game, _) = game_with(&config);
+    game.world_mut().set_view(1, View::Place([0.0; 3]));
+    game.send_vars();
+    game.take_messages();
+    let bag = game.world_mut().spawn(Spawn::new(PREFAB).var("items", json!([1]))).unwrap();
+    // She hears of it before the message that spawns it for everybody, which is made complete later.
+    game.world_mut().set_var(bag, "items", json!([1, 2]));
+    let spawned = game.look_for(1);
+    game.world_mut().set_var(bag, "items", json!([1, 2, 3]));
+    let mut heard = spawned;
+    for _ in 0..2 {
+        for (_, message) in game.take_messages() {
+            if matches!(game.hears(1, &message), Hears::Everything) {
+                heard.push(message);
+            }
+        }
+        game.send_vars();
+    }
+    let items = heard.into_iter().filter_map(|message| match message {
+        ServerMessage::Spawn { object } if object.id == bag => Some(object.vars["items"].clone()),
+        ServerMessage::Vars { id, vars, .. } if id == bag => Some(vars["items"].clone()),
+        _ => None,
+    });
+    assert_eq!(items.collect::<Vec<_>>(), [json!([1, 2]), json!([1, 2, 3])]);
 }
 
 #[test]

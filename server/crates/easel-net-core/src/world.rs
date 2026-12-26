@@ -10,6 +10,7 @@ use crate::predicted::Predicted;
 use crate::rate::TickRate;
 use crate::scene::{BodyType, NetworkObject, Pose};
 use crate::views::{Thing, View, Views};
+use easel_net::changes;
 use easel_net::math::{
     add, inverse, is_finite, normalize_rotation, rotate, sub, turn, Quat, Vec3, NO_ROTATION,
 };
@@ -171,8 +172,14 @@ struct Object {
     body: Option<Body>,
     parts: Vec<Part>,
     vars: Vars,
-    /// Variables that were set and not sent yet.
-    changes: Vars,
+    /// Variables that were set and not sent yet, each with the value that games have. None if the new one has to
+    /// be sent as a whole.
+    changes: BTreeMap<String, Option<Value>>,
+    /// Variables that the game of the owner set. All others were told, but not that one, so it does not know what
+    /// the server has.
+    set_by_owner: HashSet<String>,
+    /// How many messages there were about what changed.
+    change_count: u64,
     input: Value,
     input_seq: u32,
     sent: Option<Sent>,
@@ -604,12 +611,16 @@ impl World {
     /// Sets a variable in all games. The server can do that whatever the authority is.
     pub fn set_var(&mut self, id: ObjectId, name: &str, value: impl Into<Value>) {
         let value = value.into();
-        if let Some(object) = self.objects.get_mut(&id) {
-            if object.vars.get(name) != Some(&value) {
-                object.vars.insert(name.to_string(), value.clone());
-                object.changes.insert(name.to_string(), value);
-            }
+        let Some(object) = self.objects.get_mut(&id) else {
+            return;
+        };
+        if object.vars.get(name) == Some(&value) {
+            return;
         }
+        let old = object.vars.insert(name.to_string(), value);
+        let old = old.filter(|_| !object.set_by_owner.remove(name));
+        // Only the first one is what games have.
+        object.changes.entry(name.to_string()).or_insert(old);
     }
 
     /// Calls the scripts of an object in all games: `network.on('rpc:<name>', …)`.
@@ -856,7 +867,9 @@ impl World {
                     body: None,
                     parts: Vec::new(),
                     vars: vars.clone(),
-                    changes: Vars::new(),
+                    changes: BTreeMap::new(),
+                    set_by_owner: HashSet::new(),
+                    change_count: 0,
                     input: Value::Null,
                     input_seq: 0,
                     sent: None,
@@ -981,8 +994,16 @@ impl World {
         }
     }
 
+    /// An object as games know it that heard everything until now. What was set since is sent to everybody.
     fn spawn_data(&self, id: ObjectId) -> Option<SpawnData> {
         let object = self.objects.get(&id)?;
+        let mut vars = object.vars.clone();
+        for (name, old) in &object.changes {
+            // The change will be about the old one. Without that, all of the new one follows.
+            if let Some(old) = old {
+                vars.insert(name.clone(), old.clone());
+            }
+        }
         let Pose {
             position, rotation, ..
         } = object.pose;
@@ -1005,7 +1026,7 @@ impl World {
             position,
             rotation,
             scale: object.scale,
-            vars: object.vars.clone(),
+            vars,
             is_new: self.unannounced.contains(&id),
             predicted: matches!(object.drive, Some(Drive::Character(_)))
                 .then(|| code_of(&self.kinds, self.map.as_ref())),
@@ -1090,11 +1111,29 @@ impl World {
         if self.unannounced.contains(&id) && self.announce_with_changes(id) {
             return;
         }
-        if let Some(object) = self.objects.get_mut(&id) {
-            let vars = std::mem::take(&mut object.changes);
-            self.outbox
-                .push((Audience::All, ServerMessage::Vars { id, vars }));
+        let Some(object) = self.objects.get_mut(&id) else {
+            return;
+        };
+        let (mut vars, mut changes) = (Vars::new(), Vars::new());
+        for (name, old) in std::mem::take(&mut object.changes) {
+            let Some(new) = object.vars.get(&name) else {
+                continue;
+            };
+            if old.as_ref() == Some(new) {
+                continue; // it is as it was again
+            }
+            match old.and_then(|old| changes::between(&old, new)) {
+                Some(edits) => changes.insert(name, edits),
+                None => vars.insert(name, new.clone()),
+            };
         }
+        if vars.is_empty() && changes.is_empty() {
+            return;
+        }
+        object.change_count += 1;
+        let number = object.change_count;
+        let message = ServerMessage::Vars { id, vars, changes, number };
+        self.outbox.push((Audience::All, message));
     }
 
     pub(crate) fn send_all_changes(&mut self) {
@@ -1148,6 +1187,7 @@ impl World {
             owner: object.owner,
             is_player: matches!(&object.source, Source::Prefab(path) if Some(path) == self.player_prefab.as_ref()),
             distance: object.settings.view_distance,
+            changes: object.change_count,
         }
     }
 
@@ -1170,16 +1210,18 @@ impl World {
         let is_for_them = match message {
             // At once, or calls that follow would be lost.
             ServerMessage::Spawn { .. } => {
-                thing.is_some_and(|thing| views.sees(player, &thing)) && views.learn(player, id)
+                thing.is_some_and(|thing| views.sees(player, &thing)) && views.learn(player, id, 0)
             }
             // Their games have what is in the scene, also far away.
             ServerMessage::Despawn { scene, .. } => views.forget(player, id) || scene.is_some(),
             ServerMessage::Owner { owner, .. }
-                if *owner == player && thing.is_some() && views.learn(player, id) =>
+                if *owner == player
+                    && thing.is_some_and(|thing| views.learn(player, id, thing.changes)) =>
             {
                 let data = self.spawn_data(id);
                 return data.map_or(Hears::Nothing, |object| Hears::Of(ServerMessage::Spawn { object }));
             }
+            ServerMessage::Vars { number, .. } => views.needs(player, id, *number),
             _ => views.knows(player, id),
         };
         if is_for_them {
@@ -1193,6 +1235,10 @@ impl World {
     ///
     /// * `only` - Just this one, and not those whose turn it is.
     pub(crate) fn look(&mut self, only: Option<PlayerId>) -> Vec<(PlayerId, Vec<ServerMessage>)> {
+        // Or what was set since would be in what spawns them, for those who do not know them otherwise.
+        for id in Vec::from_iter(self.unannounced.iter().copied()) {
+            self.send_changes(id);
+        }
         let Some(mut views) = self.views.take() else {
             return Vec::new();
         };
@@ -1206,7 +1252,14 @@ impl World {
             let near = near.map(|object| ServerMessage::Spawn { object });
             (player, far.chain(near).collect())
         });
-        messages.collect()
+        let messages: Vec<(PlayerId, Vec<ServerMessage>)> = messages.collect();
+        // They do not need what spawns these for everybody, so nothing can be added to that anymore.
+        for message in messages.iter().flat_map(|(_, messages)| messages) {
+            if let ServerMessage::Spawn { object } = message {
+                self.unannounced.remove(&object.id);
+            }
+        }
+        messages
     }
 
     /// Whether a player moves an object and sets its variables.
@@ -1264,8 +1317,12 @@ impl World {
             return;
         }
         object.vars.extend(vars.clone());
-        self.outbox
-            .push((Audience::Except(player), ServerMessage::Vars { id, vars }));
+        object.set_by_owner.extend(vars.keys().cloned());
+        object.change_count += 1;
+        let number = object.change_count;
+        let changes = Vars::new();
+        let message = ServerMessage::Vars { id, vars, changes, number };
+        self.outbox.push((Audience::Except(player), message));
     }
 
     pub(crate) fn receive_input(&mut self, player: PlayerId, id: ObjectId, seq: u32, data: Value) {

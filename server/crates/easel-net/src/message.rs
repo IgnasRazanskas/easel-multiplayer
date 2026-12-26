@@ -178,9 +178,20 @@ pub enum ServerMessage {
         position: Vec3,
         rotation: Quat,
     },
+    /// Variables of an object that changed.
     Vars {
         id: ObjectId,
+        /// Those that are sent as a whole.
+        #[serde(default, skip_serializing_if = "Map::is_empty")]
         vars: Vars,
+        /// What changed inside of the others, as edits: see [`crate::changes`]. They are for the value that the server
+        /// sent before, so a game needs all of these messages since it heard of the object.
+        #[serde(default, skip_serializing_if = "Map::is_empty")]
+        changes: Vars,
+        /// How many of these there were about the object, with this one. Not sent: the server leaves out those that
+        /// a player does not need with it.
+        #[serde(skip)]
+        number: u64,
     },
     Rpc {
         id: ObjectId,

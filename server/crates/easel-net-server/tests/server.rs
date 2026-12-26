@@ -671,6 +671,328 @@ fn says_which_objects_of_the_scene_are_gone() {
     assert_eq!(welcome(0.0), None, "everything that it does not hear of is gone");
 }
 
+// --- What changed inside of variables ----------------------------------------------------------------
+
+/// A hundred items, as a big bag or a list of units has them.
+fn items() -> Value {
+    let item = |i: usize| json!({ "count": i % 9, "id": 1000 + i, "name": format!("Item {i}") });
+    (0..100).map(item).collect()
+}
+
+fn changed(value: &Value, change: impl FnOnce(&mut Vec<Value>)) -> Value {
+    let mut value = value.clone();
+    change(value.as_array_mut().unwrap());
+    value
+}
+
+/// The sizes of the messages about variables that arrived.
+fn sizes_of_vars(game: &mut impl ClientTransport) -> Vec<usize> {
+    let mut events = Vec::new();
+    game.poll(&mut events);
+    let sizes = events.iter().filter_map(|event| match event {
+        ClientEvent::Received(packet) => match decode(packet) {
+            Ok(Packet::Message(ServerMessage::Vars { .. })) => Some(packet.len()),
+            _ => None,
+        },
+        _ => None,
+    });
+    sizes.collect()
+}
+
+#[test]
+fn sends_only_what_changed_in_a_variable() {
+    let project = Project::new("changes");
+    let (mut server, network) = project.server();
+    let (mut ada, _) = join(&mut server, &network, "Ada");
+    let mut game = network.connect();
+    game.send(Channel::Reliable, &hello("Bob"));
+    game.send(Channel::Reliable, &entered(0));
+    ticks(&mut server, 4);
+    let id = server.world().find("Crate").unwrap();
+    let mut value = items();
+    server.world_mut().set_var(id, "items", value.clone());
+    ticks(&mut server, 4);
+    let whole = sizes_of_vars(&mut game)[0];
+    assert!(whole > 3000);
+
+    type Change = fn(&mut Vec<Value>);
+    let some: [(&str, usize, Change); 7] = [
+        ("one count", 70, |items| items[40]["count"] = json!(77)),
+        ("one more", 100, |items| items.push(json!({ "count": 1, "id": 5, "name": "New" }))),
+        ("without the first", 70, |items| drop(items.remove(0))),
+        ("one moved", 130, |items| {
+            let item = items.remove(10);
+            items.insert(60, item);
+        }),
+        ("two swapped", 180, |items| items.swap(20, 70)),
+        ("ten counts", 250, |items| {
+            items.iter_mut().step_by(10).for_each(|item| item["count"] = json!(50));
+        }),
+        ("another list", 60, |items| *items = vec![json!(1), json!(2)]),
+    ];
+    for (what, most, change) in some {
+        value = changed(&value, change);
+        server.world_mut().set_var(id, "items", value.clone());
+        ticks(&mut server, 4);
+        let sizes = sizes_of_vars(&mut game);
+        println!("{what}: {sizes:?} bytes, and {whole} for all of it");
+        assert!(sizes.len() == 1 && sizes[0] <= most, "{what}: {sizes:?}");
+        ada.poll();
+        assert_eq!(ada.object(id).unwrap().vars["items"], value, "{what}");
+    }
+    // Small values are sent as before, and what is as it was again is not sent.
+    server.world_mut().set_var(id, "health", 5);
+    server.world_mut().set_var(id, "items", items());
+    server.world_mut().set_var(id, "items", value.clone());
+    ticks(&mut server, 4);
+    let small = encode(&json!({ "t": "vars", "id": id, "vars": { "health": 5 } }));
+    assert_eq!(sizes_of_vars(&mut game), [small.len()]);
+}
+
+/// Adding to a list shows if a change arrives twice, or not at all.
+fn add(server: &mut Server, id: ObjectId, item: &str) -> Value {
+    let value = changed(server.world().var(id, "items"), |items| items.push(json!(item)));
+    server.world_mut().set_var(id, "items", value.clone());
+    value
+}
+
+#[test]
+fn gives_all_of_a_variable_to_who_comes_later() {
+    for view_distance in [0.0, 10.0] {
+        let project = Project::new(&format!("later-{view_distance}"));
+        project.fill_with_rocks(2);
+        let (transport, network) = MemoryNetwork::create();
+        let config = Config { view_distance, ..project.config() };
+        let mut server = project.server_as(&config, transport);
+        let id = server.world().objects()[0];
+        let (mut ada, _) = join(&mut server, &network, "Ada");
+        server.world_mut().set_var(id, "items", items());
+        ticks(&mut server, 4);
+        // Set, but not sent yet, when he comes. And once more before anything is sent.
+        let mut bob = Client::new(Box::new(network.connect()), "Bob", Value::Null);
+        bob.poll();
+        server.tick();
+        bob.poll();
+        add(&mut server, id, "before he came");
+        server.tick();
+        let value = add(&mut server, id, "after he came");
+        ticks(&mut server, 4);
+        for client in [&mut ada, &mut bob] {
+            client.poll();
+            assert_eq!(client.object(id).unwrap().vars["items"], value, "{view_distance}");
+        }
+        let value = add(&mut server, id, "later");
+        ticks(&mut server, 4);
+        bob.poll();
+        assert_eq!(bob.object(id).unwrap().vars["items"], value);
+    }
+}
+
+#[test]
+fn gives_all_of_a_variable_to_who_comes_near() {
+    let project = Project::new("near-again");
+    project.fill_with_rocks(40);
+    let (transport, network) = MemoryNetwork::create();
+    let config = Config { view_distance: 10.0, ..project.config() };
+    let mut server = project.server_as(&config, transport);
+    let turned = easel_net_server::math::NO_ROTATION;
+    let (mut ada, _) = join(&mut server, &network, "Ada");
+    let own = ada.owned()[0];
+    let (first, last) = (server.world().objects()[0], server.world().objects()[39]);
+    for id in [first, last] {
+        server.world_mut().set_var(id, "items", items());
+    }
+    ticks(&mut server, 4);
+    ada.poll();
+    // She misses changes while it is far away, and is back while there are more.
+    for x in [39.0, 0.0, 39.0] {
+        ada.move_to(own, [x, 0.0, 0.0], turned);
+        for i in 0..30 {
+            for id in [first, last] {
+                add(&mut server, id, &format!("at {x}, {i}"));
+            }
+            server.tick();
+        }
+        ticks(&mut server, 4);
+        ada.poll();
+        let (near, far) = if x == 0.0 { (first, last) } else { (last, first) };
+        assert_eq!(&ada.object(near).unwrap().vars["items"], server.world().var(near, "items"));
+        assert!(ada.object(far).is_none());
+    }
+
+    // It is hers now, so she hears of it at once, with a change before and one after that.
+    add(&mut server, first, "before");
+    server.world_mut().set_owner(first, ada.player());
+    add(&mut server, first, "after");
+    server.world_mut().call_owner(first, "taken", Value::Null);
+    let value = add(&mut server, first, "at the end");
+    ticks(&mut server, 4);
+    let events = ada.poll();
+    let is_told = |event: &&Event| matches!(event, Event::Spawned(id) | Event::Rpc { id, .. } if *id == first);
+    assert_eq!(events.iter().filter(is_told).count(), 2, "{events:?}");
+    assert_eq!(ada.object(first).unwrap().vars["items"], value);
+}
+
+#[test]
+fn sends_all_of_what_an_owner_set() {
+    let project = Project::new("owners");
+    let (mut server, network) = project.server();
+    let (mut ada, _) = join(&mut server, &network, "Ada");
+    let (mut bob, _) = join(&mut server, &network, "Bob");
+    let own = ada.owned()[0];
+    server.world_mut().set_var(own, "items", items());
+    ticks(&mut server, 4);
+    ada.poll();
+    // She does not hear of what she set, so the next change of the server cannot be about that.
+    ada.set_var(own, "items", changed(&items(), |items| items.truncate(50)));
+    server.tick();
+    let value = add(&mut server, own, "from the server");
+    ticks(&mut server, 4);
+    for client in [&mut ada, &mut bob] {
+        client.poll();
+        assert_eq!(client.object(own).unwrap().vars["items"], value);
+    }
+    // After that, she has what all others have. What does not arrive in time changes nothing of it.
+    ada.set_var(own, "items", "mine");
+    server.world_mut().set_owner(own, 0);
+    let value = add(&mut server, own, "once more");
+    ticks(&mut server, 4);
+    for client in [&mut ada, &mut bob] {
+        client.poll();
+        assert_eq!(client.object(own).unwrap().vars["items"], value);
+    }
+}
+
+struct Random(u64);
+
+impl Random {
+    fn below(&mut self, end: usize) -> usize {
+        self.0 = self.0.wrapping_mul(0x5851_f42d_4c95_7f2d).wrapping_add(1);
+        (self.0 >> 33) as usize % end
+    }
+
+    /// Adds, removes, moves or changes an item, or makes something else of it.
+    fn change(&mut self, value: &Value) -> Value {
+        if value.as_array().map_or(true, |items| items.len() < 5) || self.below(30) == 0 {
+            return if self.below(4) == 0 { json!(self.below(9)) } else { items() };
+        }
+        let new = self.below(1000);
+        changed(value, |items| {
+            let (at, to) = (self.below(items.len()), self.below(items.len()));
+            match self.below(5) {
+                0 => items.insert(at, json!({ "id": new, "list": [new] })),
+                1 => drop(items.remove(at)),
+                2 => {
+                    let item = items.remove(at);
+                    items.insert(to, item);
+                }
+                3 => items[at] = json!(new),
+                _ if items[at].is_object() => items[at]["count"] = json!(new),
+                _ => items[at] = Value::Null,
+            }
+        })
+    }
+}
+
+/// Lets anything happen in any order: what is wrong once stays wrong, and is found.
+fn plays(view_distance: f32, seed: u64) {
+    const NAME: &str = "items";
+    let project = Project::new(&format!("random-{view_distance}-{seed}"));
+    project.fill_with_rocks(40);
+    let (transport, network) = MemoryNetwork::create();
+    let config = Config { view_distance, max_players: 4, ..project.config() };
+    let mut server = project.server_as(&config, transport);
+    let turned = easel_net_server::math::NO_ROTATION;
+    let mut random = Random(seed);
+    let mut clients: Vec<Client> = Vec::new();
+    let mut compared = 0;
+    for step in 0..500 {
+        if clients.len() < 2 || (clients.len() < 4 && random.below(20) == 0) {
+            clients.push(join(&mut server, &network, "Someone").0);
+        }
+        let which = random.below(clients.len());
+        // So few of them that much happens to the same one before anything is sent.
+        let rock = server.world().scene_object(&format!("rock-{}", random.below(3) * 18));
+        let objects = server.world().objects();
+        let any = objects[objects.len() - 1 - random.below(objects.len().min(6))];
+        let id = rock.filter(|_| random.below(3) > 0).unwrap_or(any);
+        match random.below(16) {
+            0..=6 => {
+                let value = random.change(server.world().var(id, NAME));
+                server.world_mut().set_var(id, NAME, value);
+            }
+            7 | 8 => {
+                let own = clients[which].owned();
+                let place = [random.below(40) as f32, 0.0, 0.0];
+                own.iter().for_each(|&own| clients[which].move_to(own, place, turned));
+            }
+            9 | 10 => {
+                let owner = if random.below(3) == 0 { 0 } else { clients[which].player() };
+                if let Some(rock) = rock {
+                    server.world_mut().set_owner(rock, owner);
+                }
+            }
+            11 => server.world_mut().call(id, "look", step),
+            12 => {
+                let place = [random.below(40) as f32, 0.0, 0.0];
+                let spawn = easel_net_server::Spawn::new("prefabs/Driven.prefab.json");
+                let new = server.world_mut().spawn(spawn.at(place).var(NAME, items())).unwrap();
+                for _ in 0..random.below(3) {
+                    let value = random.change(server.world().var(new, NAME));
+                    server.world_mut().set_var(new, NAME, value);
+                    server.world_mut().call(new, "look", step);
+                }
+            }
+            13 if server.world().prefab(id) == Some("prefabs/Driven.prefab.json") => {
+                server.world_mut().despawn(id);
+            }
+            14 => {
+                // If both set it at once, the owner keeps what the server set, as always.
+                ticks(&mut server, 4);
+                let client = &mut clients[which];
+                client.poll();
+                for own in client.owned() {
+                    if client.has_authority(own) {
+                        let value = random.change(server.world().var(own, NAME));
+                        client.set_var(own, NAME, value);
+                    }
+                }
+                server.tick();
+            }
+            15 if clients.len() > 2 && random.below(4) == 0 => {
+                clients.swap_remove(which).leave();
+            }
+            _ => {}
+        }
+        ticks(&mut server, random.below(8).saturating_sub(5));
+        if random.below(6) > 0 {
+            continue;
+        }
+        ticks(&mut server, 4);
+        for client in &mut clients {
+            let events = client.poll();
+            let is_over = events.iter().any(|event| matches!(event, Event::Disconnected(_)));
+            assert!(!is_over, "{seed}, {step}: {events:?}");
+            for object in client.objects() {
+                let theirs = object.vars.get(NAME).unwrap_or(&Value::Null);
+                assert_eq!(theirs, server.world().var(object.id, NAME), "{seed}, {step}: {}", object.id);
+                compared += usize::from(theirs.is_array());
+            }
+        }
+    }
+    assert!(compared > 300, "only {compared}");
+}
+
+#[test]
+fn lets_all_players_know_the_same_whatever_happens() {
+    let games = [(0.0, 1), (0.0, 2), (10.0, 3), (10.0, 4), (10.0, 5), (10.0, 6)];
+    std::thread::scope(|scope| {
+        for (view_distance, seed) in games {
+            scope.spawn(move || plays(view_distance, seed));
+        }
+    });
+}
+
 const MAIN: &str = "scenes/Main.scene.json";
 const ARENA: &str = "scenes/Arena.scene.json";
 

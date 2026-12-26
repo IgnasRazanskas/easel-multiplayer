@@ -1,7 +1,7 @@
 {
-  "version": 3,
+  "version": 4,
   "client": [
-    { "t": "hello", "version": 3, "name": "Ada", "data": { "color": "red" } },
+    { "t": "hello", "version": 4, "name": "Ada", "data": { "color": "red" } },
     { "t": "rpc", "id": 7, "name": "fire", "args": [1, 2], "to": "server" },
     { "t": "vars", "id": 7, "vars": { "health": 90 } },
     { "t": "input", "id": 7, "seq": 3, "data": { "x": 1.5 } },
@@ -11,7 +11,7 @@
   "server": [
     {
       "t": "welcome",
-      "version": 3,
+      "version": 4,
       "player": 1,
       "tickRate": 60,
       "sendRate": 20,
@@ -23,7 +23,7 @@
     },
     {
       "t": "welcome",
-      "version": 3,
+      "version": 4,
       "player": 2,
       "tickRate": 60,
       "sendRate": 20,
@@ -70,6 +70,17 @@
     { "t": "owner", "id": 8, "owner": 2 },
     { "t": "teleport", "id": 7, "position": [0.0, 1.5, 0.0], "rotation": [0.0, 0.0, 0.0, 1.0] },
     { "t": "vars", "id": 7, "vars": { "health": 80 } },
+    {
+      "t": "vars",
+      "id": 7,
+      "changes": {
+        "items": [
+          [[3, "count"], 2],
+          [[], 0, 1]
+        ]
+      }
+    },
+    { "t": "vars", "id": 7, "vars": { "health": 70 }, "changes": { "items": [[[3, "count"], 1]] } },
     { "t": "rpc", "id": 7, "name": "hit", "args": null, "from": 0 },
     { "t": "pong", "time": 12.5, "server": 20.25 }
   ],

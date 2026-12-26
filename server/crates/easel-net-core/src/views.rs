@@ -3,7 +3,8 @@
 
 use easel_net::math::{length, sub, Vec3};
 use easel_net::{ObjectId, PlayerId};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::hash_map::Entry;
+use std::collections::{BTreeMap, HashMap};
 
 /// What came near is only far away again at this many times the distance, or something at the edge would come
 /// and go all the time.
@@ -32,6 +33,8 @@ pub(crate) struct Thing {
     pub is_player: bool,
     /// Its own view distance. 0 for that of the game, and negative for everywhere.
     pub distance: f32,
+    /// How many messages there were about what changed of its variables.
+    pub changes: u64,
 }
 
 struct Viewer {
@@ -41,7 +44,21 @@ struct Viewer {
     /// Where that was when they looked around last, and when they do it again.
     looked_from: Option<Vec3>,
     next_look: f64,
-    known: HashSet<ObjectId>,
+    /// What they know, each with how many messages about changes were in what they were told of it at first.
+    known: HashMap<ObjectId, u64>,
+}
+
+impl Viewer {
+    /// False if it is known already.
+    fn learn(&mut self, id: ObjectId, changes: u64) -> bool {
+        match self.known.entry(id) {
+            Entry::Vacant(new) => {
+                new.insert(changes);
+                true
+            }
+            Entry::Occupied(_) => false,
+        }
+    }
 }
 
 /// What came near a player, and what is far away now.
@@ -71,7 +88,7 @@ impl Views {
             at: None,
             looked_from: None,
             next_look: 0.0,
-            known: HashSet::new(),
+            known: HashMap::new(),
         };
         self.viewers.insert(player, viewer);
     }
@@ -88,19 +105,32 @@ impl Views {
 
     pub fn knows(&self, player: PlayerId, id: ObjectId) -> bool {
         let viewer = self.viewers.get(&player);
-        viewer.is_some_and(|viewer| viewer.known.contains(&id))
+        viewer.is_some_and(|viewer| viewer.known.contains_key(&id))
+    }
+
+    /// Whether they need a message about changes. Not if they heard of the object after it was made, because the
+    /// changes are in that already.
+    ///
+    /// * `number` - Of the message.
+    pub fn needs(&self, player: PlayerId, id: ObjectId, number: u64) -> bool {
+        let known = self.viewers.get(&player).and_then(|viewer| viewer.known.get(&id));
+        known.is_some_and(|&changes| number > changes)
     }
 
     /// False if they knew it already.
-    pub fn learn(&mut self, player: PlayerId, id: ObjectId) -> bool {
-        let viewer = self.viewers.get_mut(&player);
-        viewer.is_some_and(|viewer| viewer.known.insert(id))
+    ///
+    /// * `changes` - How many messages about changes are in what they are told of it now.
+    pub fn learn(&mut self, player: PlayerId, id: ObjectId, changes: u64) -> bool {
+        let Some(viewer) = self.viewers.get_mut(&player) else {
+            return false;
+        };
+        viewer.learn(id, changes)
     }
 
     /// False if they did not know it.
     pub fn forget(&mut self, player: PlayerId, id: ObjectId) -> bool {
         let viewer = self.viewers.get_mut(&player);
-        viewer.is_some_and(|viewer| viewer.known.remove(&id))
+        viewer.is_some_and(|viewer| viewer.known.remove(&id).is_some())
     }
 
     /// Whether a player sees something that is new.
@@ -174,10 +204,10 @@ impl Views {
                 let away = away(viewer.at, thing);
                 // Players always know what is theirs, so that they can use it.
                 if thing.owner == player || away <= reach {
-                    if viewer.known.insert(thing.id) {
+                    if viewer.learn(thing.id, thing.changes) {
                         changes.near.push(thing.id);
                     }
-                } else if away > reach * MARGIN && viewer.known.remove(&thing.id) {
+                } else if away > reach * MARGIN && viewer.known.remove(&thing.id).is_some() {
                     changes.far.push(thing.id);
                 }
             }
@@ -203,6 +233,7 @@ mod tests {
             owner,
             is_player: owner != 0,
             distance,
+            changes: 0,
         }
     }
 
@@ -232,6 +263,22 @@ mod tests {
         things[1].position[0] = 116.0;
         assert_eq!(look(&mut views, 2.0, &things), (vec![], vec![2]));
         assert!(!views.knows(1, 2) && views.knows(1, 4));
+    }
+
+    #[test]
+    fn leaves_out_changes_that_a_player_knows_already() {
+        let mut views = Views::new(100.0).unwrap();
+        views.add(1);
+        let mut things = vec![thing(1, 0.0, 0, 0.0)];
+        views.set(1, View::Place([0.0; 3]));
+        things[0].changes = 5;
+        assert_eq!(look(&mut views, 0.0, &things).0, [1]);
+        things[0].changes = 6;
+        assert_eq!(look(&mut views, 1.0, &things).0, [0; 0]);
+        assert_eq!([4, 5, 6].map(|number| views.needs(1, 1, number)), [false, false, true]);
+        assert!(!views.learn(1, 1, 9) && views.needs(1, 1, 6), "it knows it already");
+        assert!(views.forget(1, 1) && !views.needs(1, 1, 7));
+        assert!(views.learn(1, 1, 7) && !views.needs(1, 1, 7));
     }
 
     #[test]

@@ -254,7 +254,7 @@ it('joins, and tells scripts who owns a spawned prefab before they start', async
     t: 'join',
     player: { id: 2, name: 'Bob', data: null },
   });
-  expect(socket.sent[0]).toEqual({ t: 'hello', version: 3, name: 'Player', data: null });
+  expect(socket.sent[0]).toEqual({ t: 'hello', version: 4, name: 'Player', data: null });
   expect(onConnected).toHaveBeenCalledOnce();
   expect(network.playerId).toBe(1);
   expect([...network.players.keys()]).toEqual([1, 2]);

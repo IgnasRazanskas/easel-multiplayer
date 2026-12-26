@@ -20,6 +20,7 @@
 //! }
 //! ```
 
+use easel_net::changes;
 use easel_net::math::{Quat, Vec3};
 use easel_net::packed::unpack;
 use easel_net::packet::{channel_of, decode, encode, encode_quick, encode_transforms};
@@ -77,6 +78,9 @@ pub struct Client {
     scene: String,
     players: BTreeMap<PlayerId, PlayerInfo>,
     objects: BTreeMap<ObjectId, SpawnData>,
+    /// Their variables as the server said them. What this client sets is not in it, or the next changes would not
+    /// fit.
+    said: HashMap<ObjectId, Vars>,
     input_seqs: HashMap<ObjectId, u32>,
     start: Instant,
 }
@@ -105,6 +109,7 @@ impl Client {
             scene: String::new(),
             players: BTreeMap::new(),
             objects: BTreeMap::new(),
+            said: HashMap::new(),
             input_seqs: HashMap::new(),
             start: Instant::now(),
         }
@@ -216,6 +221,7 @@ impl Client {
             ServerMessage::Scene { scene, turn, .. } => {
                 self.is_ready = false;
                 self.objects.clear();
+                self.said.clear();
                 self.input_seqs.clear();
                 events.push(Event::SceneChanged(scene.clone()));
                 self.enter(scene, turn);
@@ -238,15 +244,18 @@ impl Client {
             }
             ServerMessage::Spawn { object } => {
                 events.push(Event::Spawned(object.id));
+                self.said.insert(object.id, object.vars.clone());
                 self.objects.insert(object.id, object);
             }
             ServerMessage::Despawn { id, .. } => {
                 self.objects.remove(&id);
+                self.said.remove(&id);
                 self.input_seqs.remove(&id);
                 events.push(Event::Despawned(id));
             }
             ServerMessage::Far { id } => {
                 self.objects.remove(&id);
+                self.said.remove(&id);
                 self.input_seqs.remove(&id);
                 events.push(Event::Far(id));
             }
@@ -267,11 +276,25 @@ impl Client {
                     events.push(Event::Teleported(id));
                 }
             }
-            ServerMessage::Vars { id, vars } => {
-                if let Some(object) = self.objects.get_mut(&id) {
-                    events.push(Event::VarsChanged(id, vars.keys().cloned().collect()));
-                    object.vars.extend(vars);
+            ServerMessage::Vars { id, mut vars, changes, .. } => {
+                let (Some(object), Some(said)) = (self.objects.get_mut(&id), self.said.get_mut(&id)) else {
+                    return;
+                };
+                for (name, edits) in changes {
+                    let new = said.get(&name).cloned();
+                    let new = new.and_then(|mut value| changes::apply(&mut value, &edits).map(|()| value));
+                    let Some(new) = new else {
+                        // Better none than a wrong one, which would stay wrong.
+                        let reason = format!("What the server changed in \"{name}\" does not fit");
+                        self.transport.close(&reason);
+                        self.is_ready = false;
+                        return events.push(Event::Disconnected(reason));
+                    };
+                    vars.insert(name, new);
                 }
+                events.push(Event::VarsChanged(id, vars.keys().cloned().collect()));
+                said.extend(vars.clone());
+                object.vars.extend(vars);
             }
             ServerMessage::Rpc {
                 id,
