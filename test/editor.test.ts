@@ -41,7 +41,7 @@ it('shows the buttons, the console and the build step only for a project with a 
   await vi.waitFor(() => expect(toggle().isHidden).toBe(false));
   expect(fake.console).toMatchObject({ inPlay: true, status: 'not running' });
   expect(fake.console.empty).toContain('not printed anything');
-  expect(fake.steps).toHaveLength(1);
+  expect(fake.steps.map(({ id }) => id)).toEqual(['hosting', 'server']);
   fake.changed();
   fake.project.clear();
   fake.changed();
@@ -196,7 +196,7 @@ it('adds the settings of a server, and Rust code only for those who want it', as
   expect(fake.alerts.at(-1)![0]).toBe('Others can join this game now.');
   expect(fake.confirm).not.toHaveBeenCalled();
   await vi.waitFor(() => expect(toggle().isHidden).toBe(false));
-  expect(fake.steps).toHaveLength(1);
+  expect(fake.steps).toHaveLength(2);
 
   fake.project.set('server/server.json', 'mine');
   fake.confirm.mockResolvedValueOnce(false);
@@ -210,7 +210,7 @@ it('adds the settings of a server, and Rust code only for those who want it', as
   expect(fake.project.get('server/server.json')).toBe('mine');
   expect(fake.project.get('server/src/main.rs')).toBe('new src/main.rs');
   await vi.waitFor(() => expect(fake.steps[0]!.description).toContain('minutes'));
-  expect(fake.steps).toHaveLength(1);
+  expect(fake.steps).toHaveLength(2);
 });
 
 it('writes a server in Rust where there is no finished one, and later replaces only the crates', async () => {

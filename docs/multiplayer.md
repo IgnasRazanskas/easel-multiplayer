@@ -449,7 +449,7 @@ Players start at the objects with the tag `spawn-point` in turn, turned like the
 **Build Game** in the editor makes the finished server together with the game, in a folder of its own,
 `build/server` by default. If the project has a server, the window has a switch and a **Destination** for
 it, **Multiplayer server**. Turn the switch off to build only the game, for example because the server did not
-change. With the switch on, the `scene` of `server/server.json` has to be one of the checked scenes. That folder is all it needs, without a graphics
+change, or because [players host](#hosting-in-the-game) and you run no server. With the switch on, the `scene` of `server/server.json` has to be one of the checked scenes. That folder is all it needs, without a graphics
 card, Node.js or the PlayCanvas engine:
 
 ```text
@@ -473,7 +473,8 @@ VITE_EASEL_SERVER=wss://play.example.com
 
 The same folder runs on Windows and Linux. On Linux,
 make the program executable after copying (`chmod +x game-server`), then run `./game-server`. It needs nothing installed and runs on any
-distribution, on x86-64 processors (Intel and AMD), not ARM. With [`steamApp`](#steam) in the settings, the folder also has the library of Steam for each system.
+distribution, on x86-64 processors (Intel and AMD), not ARM. With [`steamApp`](#steam) in the settings, the folder also has the library of Steam for each system. If
+the program for one of the systems cannot be had, the window says so and the folder has only the other.
 
 Only `*.scene.json`, `*.prefab.json` and the `*.mesh.glb` files of Convex Hull and Triangle Mesh
 colliders are read. Start one program with its own `--listen` port for each match.
@@ -506,7 +507,15 @@ host.
 
 In **Play**, Easel runs that program for you in a project with a server: call `host()` in one window, and `connect()` with the invite in another.
 
-A game that people download, for example with Electron, brings the folder along that [Build Game](#a-dedicated-server) made for the server, and starts the program in it:
+For players, choose **Windows app** in **Build Game** of the editor. The switch **Hosting by players** in that window,
+which is on, puts the server into the app. It starts hidden with the game and ends with it, so `host()` and `connect()` work
+there as they do in Play, without any code for it, and players install nothing. Each window of the app has a server
+program of its own, on a free port, and `app.network.companion` has its address. Turn the switch off for a game
+that only connects to your own server. The rules in scripts are in the app, minified, also if
+`playAlone` is `false`, as the one who hosts runs them. Only Windows apps can be built so far. A page in a browser
+cannot host.
+
+Another program around the page, for example your own with Electron, brings the folder along that Build Game made for a [dedicated server](#a-dedicated-server), and starts the program in it:
 
 ```js
 // main process of Electron. The folder is build/server.
@@ -541,7 +550,7 @@ either. For it to work:
    friends see that you play Spacewar. Easel then uses a program with Steam in it, in Play and in **Build Game**, which also puts the library of
    Steam next to it (`steam_api64.dll`, `libsteam_api.so`). The program for Linux then needs the C library glibc, as Ubuntu 22.04 and newer systems have it.
 2. The [companion](#hosting-in-the-game) runs on the computers of **all** players, also of those who only join, because a page
-   cannot talk to Steam. `connect` with a `steam://` address goes through it. In Play, Easel runs it.
+   cannot talk to Steam. `connect` with a `steam://` address goes through it. In Play, Easel runs it, and in a **Windows app** the app does.
 3. Steam runs there too, signed in with an account that owns the game.
 
 Two games on one computer cannot test it: Steam does not connect an account to itself. Use two

@@ -1,5 +1,5 @@
 import { platformOf } from './build-server';
-import { addBuildStep } from './build-step';
+import { addBuildSteps } from './build-step';
 import { addServerControls } from './controls';
 import type { Added, Easel } from './easel';
 import type { System } from './ready-server';
@@ -11,14 +11,14 @@ const NEXT_STEPS =
 const RUST_STEPS = `Its code is in server/src/. With Rust installed (rustup.rs), Play compiles and starts it.`;
 
 export async function activate(easel: Easel): Promise<void> {
-  let step: Added | null = null;
+  let steps: Added | null = null;
   const packages = new ServerPackages(easel);
   const platform = platformOf(navigator.platform);
   const system: System | null = platform === 'macos' ? null : platform;
   const controls = addServerControls(easel, packages, system, (kind) => {
     // Without a server there is nothing to build, so the dialog does not ask about it.
-    step?.remove();
-    step = kind && addBuildStep(easel, packages, kind, platform);
+    steps?.remove();
+    steps = kind && addBuildSteps(easel, packages, kind, platform);
   });
   const refresh = (): void => {
     controls.refresh().catch((error: unknown) => console.error(error));

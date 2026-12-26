@@ -862,6 +862,11 @@ export interface BuildStep {
    * another one. Without it, what `run` makes becomes part of the game.
    */
   folder?: string;
+  /**
+   * Makes it a step of desktop apps only, which web builds leave out. What `run` makes goes into the app,
+   * next to the game, so it cannot have a `folder`. `true` is for files only.
+   */
+  app?: boolean | AppProgram;
   /** Whether it is on until the user turns it off. True by default. */
   on?: boolean;
   options?: readonly BuildOption[];
@@ -881,6 +886,21 @@ export interface BuildStep {
    * few words about what it made, such as `For Windows and Linux`. The result and the history show them.
    */
   run?: (build: BuiltGame) => void | string | Promise<void | string>;
+}
+
+/**
+ * A program that runs hidden while the game does, in the folder that the step made. It ends when its
+ * standard input closes, which it has to look at. What it prints is in `log.txt` of the game.
+ */
+export interface AppProgram {
+  /** A file that `run` makes, without `.exe`. */
+  program: string;
+  /**
+   * `{port}` in them becomes a free port of the computer, which the game finds in
+   * `globalThis.easelApp.programs['<package>/<id>'].port`. `{origin}` becomes the address of the game's page,
+   * for a program that only answers pages that it knows.
+   */
+  args?: readonly string[];
 }
 
 export type BuildNeeds = void | string | readonly string[];
@@ -914,6 +934,8 @@ export interface BuildStart {
   readonly startScene: string | null;
   /** What the user chose, by the names of the options. */
   readonly options: Readonly<Record<string, boolean | number | string>>;
+  /** The system that the game becomes a desktop app for. Null for a web build. */
+  readonly system: 'windows' | null;
   /** Aborted when the user cancels the build. Nothing that the step does counts after that. */
   readonly signal: AbortSignal;
   /**

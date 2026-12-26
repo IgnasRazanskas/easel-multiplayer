@@ -88,15 +88,17 @@ export async function buildServer(
     signal: AbortSignal;
     features: readonly string[];
     minify: boolean;
+    /** Whether to build only for this computer. */
+    onlyHere?: boolean;
     onSystem: (system: string) => void;
   },
 ): Promise<ServerBuild> {
-  const { signal, features, minify, onSystem } = options;
+  const { signal, features, minify, onlyHere = false, onSystem } = options;
   const [cargo, rustup] = await Promise.all([programs.find('cargo'), programs.find('rustup')]);
   if (!cargo) throw new Error(`The server cannot be built. ${NEEDS_RUST}`);
   const build: ServerBuild = { programs: [], systems: [], missing: [] };
 
-  for (const { system, triple, env } of TARGETS[platform]) {
+  for (const { system, triple, env } of TARGETS[platform].slice(0, onlyHere ? 1 : undefined)) {
     signal.throwIfAborted();
     onSystem(system);
     // Does nothing if it is installed. If it fails, Cargo says what is missing.
