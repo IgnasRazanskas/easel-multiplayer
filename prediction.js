@@ -153,6 +153,12 @@ export class Prediction {
     if (this.network.state === 'offline') this.stop();
   }
 
+  /** The game goes to another scene, which can be the same one again. */
+  leaveLocalScene() {
+    this.localScene = null;
+    this.stop();
+  }
+
   /** @param source Its `scene` id or the path of its `prefab`. */
   addLocal(object, source) {
     const path = source.scene && this.localScene;

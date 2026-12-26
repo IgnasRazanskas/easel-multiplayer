@@ -40,7 +40,7 @@ interface Options {
   /** Each file with tests has its own, as they can run at the same time. */
   port: number;
   scene: SceneFile;
-  /** By their paths below `public/`. */
+  /** By their paths below `public/`, also other scenes. */
   prefabs: Record<string, SceneFile>;
   /** Adds the scripts and packages that a game has. */
   prepare(app: Application, game: FakeGame): void;

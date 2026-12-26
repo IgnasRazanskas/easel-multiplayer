@@ -4,6 +4,7 @@ import { kindOf, nameOf, newStrayMark } from './marks.js';
 import { isMovement } from './movement.js';
 import { Rules } from './runtime.js';
 import { connectScript, LEFT_OUT, NetworkScript } from './script.js';
+import { isElsewhere } from '../scenes.js';
 
 /** The player of a game that is played alone. */
 const PLAYER = 1;
@@ -60,6 +61,8 @@ export class LocalRules {
   objects = new Map();
   /** Scripts by the names that scenes have. */
   types = new Map();
+  /** Whether the scene has rules already, and the player is not in it yet. */
+  isLoading = false;
   /** What was added and has not started. */
   added = [];
   /** What happens once the rules that run now are done, in this order. */
@@ -67,6 +70,12 @@ export class LocalRules {
   /** The prefab that is added now for the rules. */
   expected = null;
   spawnPoints = [];
+  /** The path of the scene that the game is in. Null if its file has no name. */
+  scene = null;
+  /** The scene that rules want to go to: its path, and what is in it once that was read. */
+  wanted = null;
+  /** The one that is there since then, until its rules started. */
+  arrived = null;
   moving = new Set();
   last = (this.time = this.alpha = this.nextSpawnPoint = 0);
 
@@ -85,8 +94,10 @@ export class LocalRules {
   // --- For the network -------------------------------------------------------------------------
 
   /** A scene or prefab, before its scripts start. */
-  add({ kind, root, objects, entities }) {
+  add({ kind, path, root, objects, entities }) {
     const starting = [];
+    if (kind === 'scene') this.scene = path ?? this.scene;
+    if (this.isActive) this.network.scene = this.scene;
     for (const { id, components, tags } of objects) {
       const entity = entities.get(id);
       const object = entity?.network;
@@ -159,6 +170,7 @@ export class LocalRules {
     this.isActive = true;
     this.network.playerId = PLAYER;
     this.network.players = new Map([[PLAYER, this.player]]);
+    this.network.scene = this.scene;
     this.added = [...this.known.values()].filter(({ scene }) => scene !== null);
     for (const item of this.added) this.give(item);
     // Of what is predicted, if that began before.
@@ -169,21 +181,65 @@ export class LocalRules {
   stop() {
     if (!this.isActive) return;
     this.isActive = false;
-    this.rules = null;
+    this.leave();
+    this.network.playerId = 0;
+    this.network.players = new Map();
+    this.network.scene = null;
+  }
+
+  /** Forgets the rules that run now, and all that they had. */
+  leave() {
+    this.rules = this.wanted = this.arrived = null;
     const items = [...this.objects.values()];
     this.objects.clear();
     this.moving.clear();
     this.added = [];
     this.events = [];
-    this.time = this.alpha = 0;
+    this.time = this.alpha = this.nextSpawnPoint = 0;
     for (const item of items) if (!item.waiting) this.tell('despawn', item);
     for (const { object } of this.known.values()) object.owner = 0;
     for (const item of items) {
       item.object.id = item.object.owner = item.id = 0;
       if (item.prefab !== null) item.entity?.destroy();
     }
-    this.network.playerId = 0;
-    this.network.players = new Map();
+  }
+
+  // --- Another scene ---------------------------------------------------------------------------
+
+  /**
+   * Rules want to go to another scene. Unlike on a server, its file takes a moment to read, and until then
+   * the game goes on.
+   */
+  want(path) {
+    const wanted = { path, file: null };
+    const before = this.wanted;
+    this.wanted = wanted;
+    this.game.loadScene(path).then(
+      (file) => (wanted.file = file),
+      (error) => {
+        if (this.wanted === wanted) this.wanted = before;
+        console.error(`The game stays in its scene, as ${path} cannot be loaded:`, error);
+      },
+    );
+  }
+
+  /** The same as on a server: the scripts end, and everything but the player is new. */
+  async changeScene() {
+    const { network, wanted, rules } = this;
+    const { path, file } = wanted;
+    this.run(() => rules.stop());
+    if (this.rules !== rules) return; // what they set made a script connect, or start anew
+    network.scene = path;
+    network.fire('scenechange', path);
+    if (this.rules !== rules) return;
+    this.leave();
+    network.prediction.leaveLocalScene();
+    try {
+      await network.scenes.go(path, { file });
+      if (this.isActive) this.arrived = path;
+    } catch (error) {
+      if (!isElsewhere(error)) console.error(`Could not load ${path}:`, error);
+    }
   }
 
   /** The game calls a rule. It runs when the script that calls is done, and nothing of it is trusted. */
@@ -256,11 +312,17 @@ export class LocalRules {
       this.time += dt;
       this.run(() => this.rules.tick(dt));
       if (this.rules && ready.length > 0) this.run(() => this.startAll(ready));
-    } else if (ready.length > 0) {
+    } else if (ready.length > 0 || (this.arrived !== null && this.added.length === 0)) {
+      this.isLoading = true;
       this.rules = new Rules(this.host(), this.types, this.network.movements);
       this.run(() => this.startAll(ready));
+      this.isLoading = false;
       if (this.rules) this.run(() => this.rules.joined(JSON.stringify(this.player)));
+      const { arrived } = this;
+      this.arrived = null;
+      if (arrived !== null) this.network.fire('sceneready', arrived);
     }
+    if (this.rules && this.wanted?.file) void this.changeScene();
   }
 
   /** What was added together starts together, so its scripts can use each other. */
@@ -392,6 +454,9 @@ export class LocalRules {
     return {
       numbers,
       time: () => this.time,
+      scene: () => this.scene ?? '',
+      loadScene: (path) => this.want(path),
+      loading: () => JSON.stringify(this.isLoading ? [this.player] : []),
       objects: () => JSON.stringify([...objects.keys()]),
       describe: (id) => {
         const item = objects.get(id);

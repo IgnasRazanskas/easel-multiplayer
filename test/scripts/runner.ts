@@ -9,7 +9,7 @@ export class Runners extends NetworkScript {
   playerJoined(player: NetworkPlayer): void {
     if (!(player.data as { runs?: boolean } | null)?.runs) return;
     this.app.network.spawn('prefabs/Runner.prefab.json', {
-      ...{ position: new Vec3(0, 1, 0), owner: player },
+      ...{ position: new Vec3(0, 3, 0), owner: player },
     });
   }
 }

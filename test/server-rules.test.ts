@@ -7,6 +7,7 @@ import { buildMovement, canBuild } from './build-movement.js';
 import { type SceneObject } from './fake-game';
 import { hasServer, Playground, type Playing } from './playground';
 import { Arena, Bag, bagOf, Ball, Chair } from './scripts/arena';
+import { Match } from './scripts/match';
 import { Runner, Runners } from './scripts/runner';
 
 const PORT = 17843;
@@ -33,7 +34,18 @@ const SCENE = {
     { id: 'Start', tags: ['spawn-point'], components: [place(3, 1, 0)] },
     { id: 'Chair', components: [place(0, 0, 5), network, { type: 'script:chair' }, BAG] },
     { id: 'Runners', components: [place(0, 0, 0), network, { type: 'script:runners' }] },
+    { id: 'Match', components: [place(0, 0, 0), network, { type: 'script:match' }] },
     { id: 'Floor', components: [floor, { type: 'collider' }] },
+  ],
+};
+/** Where some of the objects are too, with the same ids, and the floor is higher. */
+const NEXT = 'scenes/Next.scene.json';
+const NEXT_SCENE = {
+  scripts: { match: { attributes: {} } },
+  objects: [
+    { id: 'Match', components: [place(0, 0, 0), network, { type: 'script:match' }] },
+    { id: 'Runners', components: [place(0, 0, 0), network, { type: 'script:runners' }] },
+    { id: 'Floor', components: [{ ...floor, position: [0, 1.5, 0] }, { type: 'collider' }] },
   ],
 };
 const PREFAB = {
@@ -60,9 +72,12 @@ beforeAll(async () => {
   ground = new Playground({
     port: PORT,
     scene: SCENE,
-    prefabs: { 'prefabs/Ball.prefab.json': PREFAB, 'prefabs/Runner.prefab.json': RUNNER },
+    prefabs: {
+      ...{ 'prefabs/Ball.prefab.json': PREFAB, 'prefabs/Runner.prefab.json': RUNNER },
+      [NEXT]: NEXT_SCENE,
+    },
     prepare(app, game) {
-      for (const type of [Arena, Ball, Chair, Runner, Runners]) app.scripts.add(type);
+      for (const type of [Arena, Ball, Chair, Match, Runner, Runners]) app.scripts.add(type);
       app.scripts.addSchema('arena', { attributes: fields } as never);
       app.scripts.addSchema('runner', RUNNER.scripts.runner as never);
       const add = (entity: Entity, data: object): Bag =>
@@ -75,7 +90,9 @@ beforeAll(async () => {
     },
   });
   if (canBuild) ground.write('public/easel-net/movement.wasm', buildMovement());
-  await ground.bundle(['arena', 'runner'].map((name) => resolve(`test/scripts/${name}.ts`)));
+  await ground.bundle(
+    ['arena', 'match', 'runner'].map((name) => resolve(`test/scripts/${name}.ts`)),
+  );
 }, 600_000);
 
 vi.setConfig({ testTimeout: 30_000 });
@@ -283,4 +300,93 @@ it.runIf(canBuild && hasServer)('moves it like the server does', async () => {
   expect(await run(game)).toEqual([]);
   expect(errors).not.toHaveBeenCalled();
   expect(ground.printed).not.toContain('error');
+});
+
+const matchOf = ({ app }: Playing): Match =>
+  (app.root.findByName('Match') as Entity).script!.get('match') as unknown as Match;
+
+/** Everyone goes to the next scene and back, and plays on there. The last one arrives like the others. */
+async function changeScenes(...games: ReturnType<typeof createGame>[]): Promise<void> {
+  const said = games.map(() => [] as string[]);
+  for (const [i, { network }] of games.entries()) {
+    for (const event of ['scenechange', 'sceneready', 'playerjoin', 'playerleave', 'disconnected'])
+      network.on(event, (about) => said[i]!.push(`${event} ${about}`));
+    network.on('rpc:over', (scene) => said[i]!.push(`over ${scene}`));
+  }
+  const [first] = games as [(typeof games)[0]];
+  const ids = games.map(({ network }) => network.playerId);
+  const isThere = (scene: string) => () =>
+    games.every(({ network }) => network.scene === scene && !network.isLoading) &&
+    games.every((game) => matchOf(game).about.length === 3 + 2 * games.length);
+  await run(first);
+
+  matchOf(first).go('scenes/None.scene.json');
+  matchOf(first).win(NEXT);
+  await play(isThere(NEXT));
+  const events = [`over ${MAIN}`, `scenechange ${NEXT}`, `sceneready ${NEXT}`];
+  expect(said.map((all) => all.splice(0))).toEqual(games.map(() => events));
+  for (const game of games) {
+    const [scene, there, loading, ...arrived] = matchOf(game).about;
+    // Nobody is there at its start.
+    expect([scene, there, loading]).toEqual([NEXT, 0, games.length]);
+    const points = games.map((_, i) => (i === 0 ? 1 : 0));
+    const names = games.map(({ network }) => network.players.get(network.playerId)!.name);
+    const pairs = names.map((name, i) => [name, points[i]]);
+    expect(arrived).toEqual(expect.arrayContaining(pairs.flat()));
+    expect(game.app.root.findByName('Chair')).toBeNull();
+    expect(game.app.root.find('name', 'Floor')).toHaveLength(1);
+    expect(game.network.players.size).toBe(games.length);
+  }
+  expect(games.map(({ network }) => network.playerId)).toEqual(ids);
+  // The character stands on the floor of this scene, for its player and the server.
+  expect(await run(first)).toEqual([]);
+  expect(first.app.root.findByName('Runner')!.getPosition().y).toBeGreaterThan(1.9);
+
+  matchOf(first).win(MAIN);
+  await play(isThere(MAIN));
+  expect(await run(first)).toEqual([]);
+}
+const MAIN = 'scenes/Main.scene.json';
+
+it.runIf(canBuild)('goes to other scenes in a game that is played alone', async () => {
+  const errors = vi.spyOn(console, 'error').mockReturnValue();
+  const game = createGame();
+  game.network.playAlone({ name: 'Ada', ...RUNS });
+  await changeScenes(game);
+  expect(errors.mock.calls.map(([text]) => text)).toEqual([
+    'The game stays in its scene, as scenes/None.scene.json cannot be loaded:',
+  ]);
+});
+
+it.runIf(canBuild && hasServer)('goes to other scenes with everyone on a server', async () => {
+  const errors = vi.spyOn(console, 'error');
+  await ground.startServer();
+  const [ada, bob] = [createGame(), createGame()];
+  await ground.join(ada, { name: 'Ada', ...RUNS });
+  await ground.join(bob, { name: 'Bob' });
+  await changeScenes(ada, bob);
+  expect(errors).not.toHaveBeenCalled();
+  expect(ground.printed).toContain('Cannot read scenes/None.scene.json');
+  expect(ground.printed).toContain(`The scene is ${NEXT} now`);
+
+  // Who joins later comes to the scene that is played now, whatever they had before.
+  matchOf(ada).win(NEXT);
+  await play(() => ada.network.scene === NEXT && !ada.network.isLoading);
+  const eve = createGame();
+  await ground.join(eve, { name: 'Eve' });
+  expect(eve.network.scene).toBe(NEXT);
+  expect(eve.app.root.findByName('Chair')).toBeNull();
+  await play(() => matchOf(bob).about.includes('Eve'));
+});
+
+it.runIf(canBuild && hasServer)('goes to other scenes with those a player hosts', async () => {
+  await ground.startServer('--with-companion', '--port', String(PORT + 1));
+  const [host, guest] = [createGame(), createGame()];
+  for (const { network } of [host, guest]) network.companion = `ws://127.0.0.1:${PORT + 1}`;
+  let address = '';
+  void host.network.host({ name: 'Ada', ...RUNS }).then((hosted) => (address = hosted.address));
+  await play(() => address !== '');
+  await ground.join(guest, { name: 'Bob' }, address);
+  await changeScenes(host, guest);
+  expect(host.network.isHost).toBe(true);
 });
