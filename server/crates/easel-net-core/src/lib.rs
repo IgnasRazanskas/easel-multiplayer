@@ -31,6 +31,7 @@ mod code;
 mod config;
 mod files;
 mod kinds;
+mod level;
 mod loader;
 mod map;
 mod mesh;

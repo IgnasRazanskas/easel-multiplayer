@@ -118,7 +118,7 @@ pub enum ServerMessage {
         precision: f32,
         /// What to load before [`ClientMessage::Entered`].
         scene: String,
-        /// How often the server changed the scene before this one.
+        /// How often the server changed the scene before.
         turn: u32,
         time: f64,
         players: Vec<PlayerInfo>,
@@ -129,6 +129,16 @@ pub enum ServerMessage {
     /// The game cannot join, or has to leave. The connection closes after it.
     Reject {
         reason: String,
+    },
+    /// Everyone goes to another scene, or to the same one from its start. All objects of the old one are gone, and
+    /// what follows is about the new one. The players stay.
+    Scene {
+        /// What to load before [`ClientMessage::Entered`].
+        scene: String,
+        /// As in the welcome.
+        turn: u32,
+        /// The clock of the server begins anew with each scene.
+        time: f64,
     },
     /// Everything that was there when the game entered the scene has been sent.
     Ready {

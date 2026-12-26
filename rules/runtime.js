@@ -22,6 +22,8 @@ const APP_ONLY_IN_GAMES = {
 };
 const idOf = (value) => (value instanceof RulesEntity ? value.id : undefined);
 const isEntity = (value) => value instanceof RulesEntity;
+/** Of all scenes, so that the number of an old timer never stands for a new one. */
+let lastTimer = 0;
 
 /** A name that is not there is a mistake of the one who spawns. */
 function checkGiven(given, fields) {
@@ -90,7 +92,10 @@ export class Rules {
   /** What `spawn` gave the scripts of objects that have not started, by their numbers. */
   given = new Map();
   timers = new Map();
-  lastTimer = 0;
+  /** The scripts that did not end yet, once the scene does. */
+  ending = null;
+  /** Whether the game is in another scene, which has rules of its own. */
+  isOver = false;
 
   /**
    * @param types - The classes of scripts with rules, by their names.
@@ -140,8 +145,12 @@ export class Rules {
       kick: (player, reason = 'You were removed from the game.') =>
         host.kick(idOfPlayer(player), String(reason)),
       setView: (player, from) => this.setView(idOfPlayer(player), from),
+      loadScene: (path) => this.loadScene(path),
     };
-    Object.defineProperty(network, 'time', { enumerable: true, get: () => host.time() });
+    const define = (name, get) => Object.defineProperty(network, name, { enumerable: true, get });
+    define('time', () => host.time());
+    define('scene', () => host.scene());
+    define('loading', () => new Map(JSON.parse(host.loading()).map((one) => [one.id, one])));
     explain(
       network,
       ['connect', 'host', 'disconnect', 'call', 'scope', 'playerId', 'isOnline', 'isHost'],
@@ -173,6 +182,17 @@ export class Rules {
     const entity = this.entity(id);
     entity.starts([...this.types.values()].flatMap(({ component }) => component ?? []));
     return entity;
+  }
+
+  /** Everyone goes there after this step. Until then, the last call counts. */
+  loadScene(path) {
+    if (typeof path !== 'string' || !path.endsWith('.scene.json')) {
+      throw new Error(
+        'loadScene needs the path of a scene below public/, such as "scenes/Arena.scene.json".',
+      );
+    }
+    // A script that ends with the scene does not decide what comes next.
+    if (!this.ending) this.host.loadScene(path);
   }
 
   raycast(origin, direction, distance = 1e6, exclude = null) {
@@ -210,7 +230,7 @@ export class Rules {
 
   /** For servers, which have no timers. They go by the time of the game. */
   setTimer(action, milliseconds = 0, args = [], every = null) {
-    const id = ++this.lastTimer;
+    const id = ++lastTimer;
     const at = this.host.time() + Math.max(0, Number(milliseconds) || 0) / 1000;
     this.timers.set(id, { action, args, at, every, script: this.current });
     return id;
@@ -228,6 +248,33 @@ export class Rules {
     for (const id of JSON.parse(this.host.objects())) {
       const entity = this.entity(id);
       if (!entity.isStarting) this.create(entity);
+    }
+  }
+
+  /**
+   * The scene is about to go. The next one gets rules of its own, and only what is at the top of files stays.
+   * Goes on with the other scripts if one had to be stopped.
+   */
+  stop() {
+    this.ending ??= [...this.entities.values()].flatMap(({ scripts }) => scripts);
+    while (this.ending.length > 0) {
+      const script = this.ending.shift();
+      this.run(script, 'serverStop');
+      script[HALF].flush(script);
+    }
+    this.isOver = true;
+    // Something at the top of a file can still have them.
+    for (const entity of this.entities.values()) entity.end([...entity.readPose()].slice(0, 10));
+    for (const all of [this.entities, this.players, this.timers, this.given]) all.clear();
+    [this.updating, this.syncing] = [[], []];
+    const { network, physics } = this.app;
+    const no = ['spawn', 'nextSpawnPoint', 'tell', 'broadcast', 'kick', 'setView', 'loadScene'];
+    for (const [target, name] of [...no.map((name) => [network, name]), [physics, 'raycast']]) {
+      target[name] = () => {
+        throw new Error(
+          `The scene of this script is over, so it cannot use ${name}. End what still runs, such as its timers, in serverStop.`,
+        );
+      };
     }
   }
 
@@ -360,8 +407,7 @@ export class Rules {
   despawned(id, ...last) {
     const entity = this.entities.get(id);
     if (!entity) return;
-    entity.last = last;
-    entity.network.isSpawned = false;
+    entity.end(last);
     this.entities.delete(id);
     this.gone.set(id, entity);
     for (const script of entity.scripts) this.run(script, 'serverStop');

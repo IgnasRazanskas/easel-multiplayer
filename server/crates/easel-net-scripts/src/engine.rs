@@ -1,6 +1,6 @@
 //! V8, with the functions of `host.rs`, and limits that keep one bad script from ending the server.
 
-use crate::host::{self, Answer, Args, BUFFER, OPS};
+use crate::host::{self, Answer, Args, Op, BUFFER, OPS};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::ffi::c_void;
@@ -78,6 +78,14 @@ impl Watch {
 
     fn end(&self) {
         self.left.store(0, Ordering::SeqCst);
+    }
+
+    /// Does not count what a script waits for and cannot make faster.
+    fn pause<T>(&self, action: impl FnOnce() -> T) -> T {
+        let left = self.left.swap(0, Ordering::SeqCst);
+        let result = action();
+        self.left.store(left, Ordering::SeqCst);
+        result
     }
 
     /// Whether the call takes too long. Only says it once.
@@ -383,8 +391,18 @@ fn callback(
     mut result: v8::ReturnValue,
 ) {
     let index = args.data().uint32_value(scope).unwrap_or(0) as usize;
+    let op = OPS[index].1;
     let given = &mut Given { scope, args: &args };
-    match host::call(OPS[index].1, given) {
+    let answer = match op {
+        // It reads all files of a scene.
+        Op::LoadScene => {
+            let shared = given.scope.get_data(0).cast::<Shared>();
+            let shared = unsafe { &*shared };
+            shared.watch.pause(|| host::call(op, given))
+        }
+        _ => host::call(op, given),
+    };
+    match answer {
         Answer::Nothing => {}
         Answer::Number(number) => result.set_double(number),
         Answer::Text(answer) => result.set(text(scope, &answer).into()),

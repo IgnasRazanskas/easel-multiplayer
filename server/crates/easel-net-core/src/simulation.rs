@@ -2,6 +2,8 @@ use crate::code::{Behaviour, Code, Component, Contact, Game, Scripts, System};
 use crate::config::Config;
 use crate::files::Files;
 use crate::kinds::Kinds;
+use crate::level::Level;
+use crate::loader::Loader;
 use crate::physics::{Touch, STEP};
 use crate::scene::Pose;
 use crate::scope::Scope;
@@ -31,6 +33,7 @@ struct Running {
 ///
 /// The code of packages runs before that of the game, and that of a package after those it needs.
 pub struct Simulation {
+    config: Config,
     code: Code,
     game: Box<dyn Game>,
     packages: Vec<Running>,
@@ -38,6 +41,14 @@ pub struct Simulation {
     behaviours: BTreeMap<ObjectId, Box<dyn Behaviour>>,
     scripts: Option<Box<dyn Scripts>>,
     world: World,
+}
+
+fn running(code: &Code) -> Vec<Running> {
+    let packages = code.packages.iter().map(|package| {
+        let (package, systems) = package.start();
+        Running { package, systems }
+    });
+    packages.collect()
 }
 
 impl Simulation {
@@ -59,31 +70,33 @@ impl Simulation {
     }
 
     fn start(config: &Config, code: &Code, files: Files) -> Result<Self> {
-        let packages = code.packages.iter().map(|package| {
-            let (package, systems) = package.start();
-            Running { package, systems }
-        });
         let scripts = code.scripts.as_ref().map(|make| make(config));
         let mut scripts = scripts.transpose()?.flatten();
         let mut kinds = Kinds::new(code.movements.clone());
         if let Some((described, steps)) = scripts.as_mut().and_then(|own| own.movements()) {
             kinds.add_scripts(&described, steps)?;
         }
-        let world = World::new(config, files, code.packages.types(), kinds)?;
+        let level = Level::read(Loader::new(files, code.packages.types()), &config.scene)?;
         let mut simulation = Self {
+            config: config.clone(),
             code: code.clone(),
             game: (code.game)(),
-            packages: packages.collect(),
+            packages: running(code),
             components: BTreeMap::new(),
             behaviours: BTreeMap::new(),
             scripts,
-            world,
+            world: World::new(config, level, kinds),
         };
-        simulation.with_systems(None, |system, world| system.start(world));
-        simulation.with_scripts(|scripts, world| scripts.start(world));
-        simulation.game.start(&mut simulation.world);
-        simulation.dispatch();
+        simulation.begin();
         Ok(simulation)
+    }
+
+    /// Lets the code begin in a scene that is new to it.
+    fn begin(&mut self) {
+        self.with_systems(None, |system, world| system.start(world));
+        self.with_scripts(|scripts, world| scripts.start(world));
+        self.game.start(&mut self.world);
+        self.dispatch();
     }
 
     pub fn world(&self) -> &World {
@@ -116,6 +129,31 @@ impl Simulation {
         self.dispatch();
         self.world.step();
         self.dispatch();
+    }
+
+    // --- Another scene ---------------------------------------------------------------------------
+
+    /// Whether game code asked for another scene with [`World::load_scene`]. After the messages of this step, call
+    /// [`Simulation::stop`], send what that made too, and call [`Simulation::start_next`].
+    pub fn is_over(&self) -> bool {
+        self.world.is_over()
+    }
+
+    /// Lets the scripts of this scene end. They can still say something.
+    pub fn stop(&mut self) {
+        self.with_scripts(|scripts, world| scripts.stop(world));
+        self.world.events.clear(); // for objects that nobody plays with anymore
+    }
+
+    /// Starts the scene that was asked for, with everything new but the players. They load it, and are told of
+    /// it like those who join: see [`Simulation::enter`].
+    pub fn start_next(&mut self) {
+        self.world.start_next(&self.config);
+        self.game = (self.code.game)();
+        self.packages = running(&self.code);
+        self.components.clear();
+        self.behaviours.clear();
+        self.begin();
     }
 
     // --- Players ---------------------------------------------------------------------------------

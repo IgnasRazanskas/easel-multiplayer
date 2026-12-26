@@ -143,7 +143,11 @@ pub trait Scripts {
         None
     }
 
+    /// A scene is there, and nobody is in it. After [`Scripts::stop`], this is another one.
     fn start(&mut self, world: &mut World) {}
+
+    /// The scene is about to go, and all that scripts know of it. They hear nothing else about it.
+    fn stop(&mut self, world: &mut World) {}
 
     /// 60 times a second, before physics.
     fn tick(&mut self, world: &mut World, dt: f32) {}

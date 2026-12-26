@@ -91,6 +91,17 @@ impl Project {
                 ] }
             ] }),
         );
+        project.write(
+            "scenes/Arena.scene.json",
+            json!({ "name": "Arena", "objects": [
+                { "id": "start", "name": "Start", "parent": null, "tags": ["spawn-point"],
+                  "components": [{ "type": "transform", "position": [0, 9, 0] }] },
+                { "id": "crate", "name": "Crate", "parent": null, "components": [
+                    { "type": "transform", "position": [0, 4, 0] },
+                    { "type": "network-object", "behaviour": "crate" }
+                ] }
+            ] }),
+        );
         project.prefab(PLAYER, json!({ "authority": "owner" }));
         project.prefab("prefabs/Driven.prefab.json", json!({ "behaviour": "driven" }));
         project
@@ -583,6 +594,134 @@ fn says_which_objects_of_the_scene_are_gone() {
     };
     assert_eq!(welcome(10.0), Some(vec!["rock-30".to_string()]));
     assert_eq!(welcome(0.0), None, "everything that it does not hear of is gone");
+}
+
+const MAIN: &str = "scenes/Main.scene.json";
+const ARENA: &str = "scenes/Arena.scene.json";
+
+#[test]
+fn moves_everyone_to_another_scene() {
+    let project = Project::new("scenes");
+    let (mut server, network) = project.server();
+    let (mut ada, _) = join(&mut server, &network, "Ada");
+    let (mut bob, _) = join(&mut server, &network, "Bob");
+    ada.poll();
+    let old = ada.owned()[0];
+    ada.call(server.world().find("Crate").unwrap(), "damage", 3, RpcTarget::Server);
+    ticks(&mut server, 10);
+
+    server.world_mut().load_scene(ARENA).unwrap();
+    assert_eq!(server.world().scene(), MAIN, "not before the step is done");
+    server.tick();
+    let world = server.world();
+    assert_eq!((world.scene(), world.time()), (ARENA, 0.0));
+    assert_eq!((world.players().count(), world.loading().count()), (0, 2));
+    let events = ada.poll();
+    assert_eq!(events.last(), Some(&Event::SceneChanged(ARENA.to_string())));
+    assert!(!events.contains(&Event::PlayerLeft(bob.player())));
+    assert_eq!((ada.scene(), ada.is_ready(), ada.objects().count()), (ARENA, false, 0));
+
+    // What they still say about the old one does nothing, although Bob is not there yet.
+    ada.send_input(old, json!({ "x": 1 }));
+    ada.call(0, "chat", "hi", RpcTarget::Server);
+    server.tick();
+    let events = ada.poll();
+    assert_eq!(events.last(), Some(&Event::Ready), "{events:?}");
+    let own = ada.object(ada.owned()[0]).unwrap();
+    assert!(own.id > old);
+    assert_eq!((ada.player(), own.position), (1, [0.0, 9.0, 0.0]));
+    let of_scene = ada.objects().find(|o| o.scene.as_deref() == Some("crate"));
+    assert_eq!(of_scene.unwrap().vars["health"], 10, "a new one");
+
+    bob.poll();
+    server.tick();
+    bob.poll();
+    assert_eq!((bob.is_ready(), bob.objects().count()), (true, 3));
+    assert_eq!(server.world().player(2).unwrap().name, "Bob");
+    // The same one from its start.
+    server.world_mut().load_scene(ARENA).unwrap();
+    server.tick();
+    assert!(ada.poll().contains(&Event::SceneChanged(ARENA.to_string())));
+}
+
+#[test]
+fn stays_in_the_scene_if_the_next_cannot_be_read() {
+    let project = Project::new("no-scene");
+    project.write("scenes/Empty.scene.json", json!({ "objects": 5 }));
+    let (mut server, network) = project.server();
+    let (mut ada, _) = join(&mut server, &network, "Ada");
+    for path in ["scenes/None.scene.json", "scenes/Empty.scene.json"] {
+        let error = server.world_mut().load_scene(path).unwrap_err().to_string();
+        assert!(error.contains(path), "{error}");
+    }
+    server.tick();
+    assert_eq!(server.world().scene(), MAIN);
+    assert!(ada.poll().iter().all(|event| !matches!(event, Event::SceneChanged(_))));
+}
+
+#[test]
+fn waits_for_each_game_in_the_scene_that_counts() {
+    let project = Project::new("slow");
+    let (transport, network) = MemoryNetwork::create();
+    let config = Config {
+        max_players: 3,
+        ..project.config()
+    };
+    let mut server = project.server_as(&config, transport);
+    let (mut ada, _) = join(&mut server, &network, "Ada");
+    let mut slow = network.connect();
+    let heard = |slow: &mut dyn ClientTransport| {
+        let mut events = Vec::new();
+        slow.poll(&mut events);
+        let messages = events.iter().filter_map(|event| match event {
+            ClientEvent::Received(packet) => match decode(packet) {
+                Ok(Packet::Message(ServerMessage::Scene { scene, turn, .. })) => {
+                    Some(format!("{turn} {scene}"))
+                }
+                Ok(Packet::Message(ServerMessage::Ready { .. })) => Some("ready".to_string()),
+                Ok(Packet::Message(ServerMessage::Welcome { scene, turn, players, .. })) => {
+                    Some(format!("welcome {turn} {scene} with {}", players.len()))
+                }
+                _ => None,
+            },
+            _ => None,
+        });
+        messages.collect::<Vec<String>>()
+    };
+    slow.send(Channel::Reliable, &hello("Slow"));
+    server.tick();
+    assert_eq!(heard(&mut slow), [format!("welcome 0 {MAIN} with 2")]);
+
+    // The last one of a step counts.
+    server.world_mut().load_scene(MAIN).unwrap();
+    server.world_mut().load_scene(ARENA).unwrap();
+    server.tick();
+    assert_eq!(heard(&mut slow), [format!("1 {ARENA}")]);
+    // Again, before it has that one.
+    server.world_mut().load_scene(MAIN).unwrap();
+    server.tick();
+    slow.send(Channel::Reliable, &entered(0));
+    slow.send(Channel::Reliable, &entered(1));
+    ticks(&mut server, 3);
+    assert_eq!(heard(&mut slow), [format!("2 {MAIN}")]);
+    assert_eq!(server.world().loading().count(), 2);
+
+    let mut late = network.connect();
+    late.send(Channel::Reliable, &hello("Late"));
+    server.tick();
+    assert_eq!(heard(&mut late), [format!("welcome 2 {MAIN} with 3")]);
+    slow.send(Channel::Reliable, &entered(2));
+    slow.send(Channel::Reliable, &entered(2));
+    ada.poll();
+    ticks(&mut server, 4);
+    assert_eq!(heard(&mut slow), ["ready"]);
+
+    // Somebody who leaves before they have the scene was never in it.
+    late.close("");
+    server.tick();
+    let world = server.world();
+    assert_eq!((world.players().count(), world.loading().count()), (2, 0));
+    assert!(ada.poll().contains(&Event::PlayerLeft(3)));
 }
 
 #[test]

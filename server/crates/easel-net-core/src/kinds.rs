@@ -152,6 +152,7 @@ pub(crate) enum Made {
     Path(Box<dyn Path>),
 }
 
+#[derive(Clone)]
 pub(crate) struct Kinds {
     movements: Movements,
     scripted: HashMap<String, Rc<Described>>,

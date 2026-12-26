@@ -317,6 +317,12 @@ export class RulesEntity extends RulesPlace {
     for (const property of this.soon ?? []) delete this[property];
   }
 
+  /** @param last - Where it was: position, rotation and scale. */
+  end(last) {
+    this.last = last;
+    this.network.isSpawned = false;
+  }
+
   /** @param property - The name that a component has here, besides that of its type. */
   addScript(name, script, property) {
     this.#scripts[name] = script;

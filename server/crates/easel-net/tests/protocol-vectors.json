@@ -35,6 +35,7 @@
       "packages": ["inventory"]
     },
     { "t": "reject", "reason": "The game is full." },
+    { "t": "scene", "scene": "scenes/Arena.scene.json", "turn": 3, "time": 0.0 },
     { "t": "ready" },
     { "t": "ready", "gone": ["crate-2"] },
     { "t": "join", "player": { "id": 2, "name": "Bob", "data": null } },

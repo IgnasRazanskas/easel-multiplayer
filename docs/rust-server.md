@@ -198,11 +198,39 @@ such as `health: i64` in `Player`, decide with that, and only use `set_var` to s
 | `raycast(origin, direction, max_distance, exclude)`                                               | The nearest thing hit: `object` (0 for scenery), `distance`, `point`, `normal`                                                                                                         |
 | `players()`, `player(id)`, `loading()`, `kick(player, reason)`                                    | Players with `id`, `name` and `data`. Those of `loading()` are connected, and their games still load the scene                                                                         |
 | `set_view(player, View::Object(id))`                                                              | Where a player looks from, if the game only sends [what is near](multiplayer.md#only-what-is-near). Also `View::Place(position)`, and `View::Own` for their own object as at the start |
-| `time()`, `scene()`                                                                               | Seconds since the server started, and the path of the scene                                                                                                                            |
+| `load_scene(path)`                                                                                | Moves all players to [another scene](#another-scene), or gives an error                                                                                                                |
+| `time()`, `scene()`                                                                               | Seconds since the scene started, and the path of the scene                                                                                                                             |
 
 An object that is gone is no error: changes do nothing, and questions give zero or null. Values are
 those of JSON; `json!({ "x": 1 })` makes one. `easel_net_server::math` has functions for vectors and
 rotations.
+
+### Another scene
+
+`world.load_scene("scenes/Arena.scene.json")` moves all players to another scene, or to the same one from its start. The path is below
+`public/`. It reads the scene at once and gives an error if it cannot, and the game goes on as it was then. The change
+itself happens after this step. If it is called twice before, the last scene counts.
+
+Players stay connected and keep their id, `name` and `data`. Everything else is new: physics, all objects, `time()`, and the values of
+your `Game` and behaviours, which are made again with the functions in `main.rs`. `start` runs with nobody there, and then
+`joined` for each player as soon as their game has loaded the scene. Until then they are in `world.loading()`. `left` and `despawned`
+do not run for the change. Keep what has to survive it, such as the score of a match, in a `static`:
+
+```rust
+static ROUND: AtomicU32 = AtomicU32::new(1);
+
+fn tick(&mut self, world: &mut World, _dt: f32) {
+    if world.time() > 300.0 {
+        ROUND.fetch_add(1, Ordering::Relaxed);
+        if let Err(error) = world.load_scene("scenes/Arena.scene.json") {
+            eprintln!("{error}");
+        }
+    }
+}
+```
+
+A server without a match in the scene goes on with nobody in it too, so `start` can also be called for a scene that
+nobody sees.
 
 A character with authority **Server** and no Predicted Movement is moved by its behaviour:
 

@@ -71,6 +71,11 @@ impl Loader {
         }
     }
 
+    /// One for the same files that reads all of them again.
+    pub fn afresh(&self) -> Self {
+        Self::new(self.files.clone(), self.types.clone())
+    }
+
     pub fn scene(&self, path: &str) -> Result<SceneFile> {
         SceneFile::load(&self.files, path)
     }

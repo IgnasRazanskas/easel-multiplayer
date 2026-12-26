@@ -40,7 +40,7 @@ pub struct Server {
     links: BTreeMap<PlayerId, Link>,
     /// Those whose games have the scene and wait to hear what is in it, the first at the front.
     arriving: VecDeque<PlayerId>,
-    /// How often the scene changed.
+    /// How often the scene changed. Games say which one they have with it.
     turn: u32,
     packer: Packer<Link>,
     last_player: PlayerId,
@@ -124,8 +124,36 @@ impl Server {
             self.flush();
         }
         self.kick();
+        self.change_scene();
         for transport in &mut self.transports {
             transport.flush();
+        }
+    }
+
+    /// Moves everyone to the scene that game code asked for, if it did.
+    fn change_scene(&mut self) {
+        if !self.simulation.is_over() {
+            return;
+        }
+        // Games hear what scripts set or say at their end, while the old scene is still there.
+        self.simulation.stop();
+        self.simulation.send_vars();
+        self.flush();
+        self.kick();
+
+        self.simulation.start_next();
+        self.arriving.clear(); // they were about to enter the old one
+        self.turn += 1;
+        let scene = self.world().scene().to_string();
+        println!("The scene is {scene} now");
+        let message = encode(&ServerMessage::Scene {
+            scene,
+            turn: self.turn,
+            time: self.world().time(),
+        });
+        let links: Vec<Link> = self.links.values().copied().collect();
+        for link in links {
+            self.send(link, &message);
         }
     }
 

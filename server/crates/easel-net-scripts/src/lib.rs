@@ -14,7 +14,7 @@ mod host;
 mod source_map;
 
 use easel_net_core::{
-    json, Config, Contact, Mover, ObjectId, PlayerId, Pose, Result, ScriptedSteps, Scripts, Value,
+    Config, Contact, Mover, ObjectId, PlayerId, Pose, Result, ScriptedSteps, Scripts, Value,
     World,
 };
 use engine::{Arg, Engine, Failure};
@@ -50,6 +50,7 @@ pub struct GameScripts {
     map: Rc<Option<SourceMap>>,
     /// As scenes have them.
     names: Vec<String>,
+    steps: Option<Rc<Steps>>,
 }
 
 /// Loads the scripts that the settings of a server name, for each game anew. Call it in `main`, before other
@@ -84,6 +85,7 @@ impl GameScripts {
             engine: Rc::new(RefCell::new(Engine::new(LIMIT, MEMORY))),
             map: Rc::new(map.and_then(SourceMap::parse)),
             names: Vec::new(),
+            steps: None,
         };
         let started = scripts.engine.borrow_mut().run(FILE, code);
         let named = started.and_then(|()| scripts.engine.borrow_mut().call("names", &[]));
@@ -116,11 +118,13 @@ impl GameScripts {
         let who = host::with_world(world, || self.engine.borrow_mut().call("interrupted", &[]));
         let who = who.ok().flatten().unwrap_or_else(|| "A script".into());
         let (why, stack) = explain(&failure);
-        let end = "It does not run again until the server starts anew.";
+        let end = "It does not run again until the scene starts again.";
         eprintln!("{who} {why}. {end}\n{}", located(&self.map, stack));
-        // What was left of this step.
-        if name == "tick" || name == "goOn" {
-            self.call(world, "goOn", args);
+        // What was left of this step, or of the end of the scene.
+        match name {
+            "tick" | "goOn" => self.call(world, "goOn", args),
+            "stop" => self.call(world, "stop", args),
+            _ => {}
         }
     }
 }
@@ -174,7 +178,7 @@ impl Steps {
         print_errors(&self.engine, &self.map);
         if let Some(failure) = failure {
             let (why, stack) = explain(failure);
-            let end = "It does not move again until the server starts anew.";
+            let end = "It does not move again until the scene starts again.";
             eprintln!(
                 "A predictedUpdate {why}. {end}\n{}",
                 located(&self.map, stack)
@@ -236,17 +240,26 @@ impl Scripts for GameScripts {
 
     fn movements(&mut self) -> Option<(String, Rc<dyn ScriptedSteps>)> {
         let described = self.engine.borrow_mut().call("movements", &[]).ok()??;
-        let steps = Steps {
+        let steps = Rc::new(Steps {
             engine: self.engine.clone(),
             map: self.map.clone(),
             stopped: RefCell::default(),
             none: Cell::new(u32::MAX),
-        };
-        Some((described, Rc::new(steps)))
+        });
+        self.steps = Some(steps.clone());
+        Some((described, steps))
     }
 
     fn start(&mut self, world: &mut World) {
         self.call(world, "start", &[]);
+    }
+
+    fn stop(&mut self, world: &mut World) {
+        self.call(world, "stop", &[]);
+        // A script that had to be stopped gets another chance in the next scene.
+        if let Some(steps) = &self.steps {
+            steps.stopped.borrow_mut().clear();
+        }
     }
 
     fn tick(&mut self, world: &mut World, dt: f32) {
@@ -287,7 +300,7 @@ impl Scripts for GameScripts {
         let Some(player) = world.player(player) else {
             return;
         };
-        let about = json!({ "id": player.id, "name": player.name, "data": player.data });
+        let about = host::describe_player(player);
         self.call(world, "joined", &[Arg::Text(&about.to_string())]);
     }
 

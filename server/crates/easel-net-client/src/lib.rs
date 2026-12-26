@@ -38,8 +38,11 @@ pub use easel_net::{
 /// What happened since the last [`Client::poll`].
 #[derive(Clone, Debug, PartialEq)]
 pub enum Event {
-    /// Everything that is in the game is known.
+    /// Everything that is in the scene is known. Again after each [`Event::SceneChanged`].
     Ready,
+    /// The server goes to another scene, with its path. The objects of the old one are gone, without an
+    /// [`Event::Despawned`] for each.
+    SceneChanged(String),
     /// The game is over for this client, with the reason.
     Disconnected(String),
     PlayerJoined(PlayerId),
@@ -71,6 +74,7 @@ pub struct Client {
     /// How exactly the server wants to know where things are.
     precision: Precision,
     is_ready: bool,
+    scene: String,
     players: BTreeMap<PlayerId, PlayerInfo>,
     objects: BTreeMap<ObjectId, SpawnData>,
     input_seqs: HashMap<ObjectId, u32>,
@@ -98,6 +102,7 @@ impl Client {
             player: 0,
             precision: Precision::default(),
             is_ready: false,
+            scene: String::new(),
             players: BTreeMap::new(),
             objects: BTreeMap::new(),
             input_seqs: HashMap::new(),
@@ -110,8 +115,14 @@ impl Client {
         self.player
     }
 
+    /// Whether everything that is in the scene is known.
     pub fn is_ready(&self) -> bool {
         self.is_ready
+    }
+
+    /// The path of the scene that the server runs. Empty until it said so.
+    pub fn scene(&self) -> &str {
+        &self.scene
     }
 
     pub fn players(&self) -> impl Iterator<Item = &PlayerInfo> {
@@ -193,14 +204,21 @@ impl Client {
                 player,
                 players,
                 precision,
+                scene,
                 turn,
                 ..
             } => {
                 self.player = player;
                 self.precision = Precision::of(precision);
                 self.players = players.into_iter().map(|p| (p.id, p)).collect();
-                // There is nothing to load for one that shows nothing.
-                self.send(&encode(&ClientMessage::Entered { turn }));
+                self.enter(scene, turn);
+            }
+            ServerMessage::Scene { scene, turn, .. } => {
+                self.is_ready = false;
+                self.objects.clear();
+                self.input_seqs.clear();
+                events.push(Event::SceneChanged(scene.clone()));
+                self.enter(scene, turn);
             }
             ServerMessage::Reject { reason } => {
                 self.is_ready = false;
@@ -268,6 +286,12 @@ impl Client {
             }),
             ServerMessage::Pong { .. } => {}
         }
+    }
+
+    /// Asks what is in a scene. There is nothing to load for a client that shows nothing.
+    fn enter(&mut self, scene: String, turn: u32) {
+        self.scene = scene;
+        self.send(&encode(&ClientMessage::Entered { turn }));
     }
 
     /// Whether this client says where an object is and what its variables are.

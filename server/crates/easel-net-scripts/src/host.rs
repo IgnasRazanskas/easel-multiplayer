@@ -1,7 +1,9 @@
 //! What scripts can ask of the world. The page of a game that is played alone has the same functions, with the
 //! same numbers and texts: `rules/local.js`. What has several numbers is in a buffer that both sides see.
 
-use easel_net_core::{json, math, Mover, ObjectId, Place, Spawn, Value, View, World};
+use easel_net_core::{
+    json, math, Mover, ObjectId, Place, PlayerInfo, Spawn, Value, View, World,
+};
 use std::cell::{Cell, RefCell};
 use std::sync::OnceLock;
 use std::time::Instant;
@@ -81,6 +83,8 @@ macro_rules! ops {
 
 ops! {
     "time" => Time,
+    "scene" => Scene,
+    "loadScene" => LoadScene,
     "now" => Now,
     "objects" => Objects,
     "describe" => Describe,
@@ -105,6 +109,7 @@ ops! {
     "input" => Input,
     "sceneObject" => SceneObject,
     "place" => PlaceOf,
+    "loading" => Loading,
     "kick" => Kick,
     "setView" => SetView,
     "movementState" => MovementState,
@@ -132,6 +137,11 @@ fn write_from(start: usize, numbers: impl IntoIterator<Item = f32>) {
 
 fn flag(value: bool) -> Answer {
     Answer::Number(f64::from(u8::from(value)))
+}
+
+/// As the scripts get a player.
+pub fn describe_player(player: &PlayerInfo) -> Value {
+    json!({ "id": player.id, "name": player.name, "data": player.data })
 }
 
 fn describe_place(place: &Place) -> Answer {
@@ -176,6 +186,16 @@ pub fn call(op: Op, args: &mut impl Args) -> Answer {
     let mut vector = |from: usize| [0, 1, 2].map(|axis| args.number(from + axis) as f32);
     match op {
         Op::Time => return Answer::Number(world.time()),
+        Op::Scene => return Answer::Text(world.scene().to_string()),
+        Op::LoadScene => {
+            if let Err(error) = world.load_scene(&args.text(0)) {
+                return Answer::Error(error.to_string());
+            }
+        }
+        Op::Loading => {
+            let players: Vec<Value> = world.loading().map(describe_player).collect();
+            return Answer::Text(Value::Array(players).to_string());
+        }
         Op::Objects => return Answer::Text(json!(world.objects()).to_string()),
         Op::Describe => {
             if !world.exists(id) {

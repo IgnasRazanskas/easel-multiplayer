@@ -16,9 +16,13 @@ const RULES: &str = "
     const say = (...values) => said.push(values);
     const read = (count, start = 0) => [...host.numbers].slice(start, start + count);
     let given = null;
+    let chair = 1;
     globalThis.rules = {
         names: () => '[\"chair\"]',
+        stop() { say('stop', host.scene()); },
         start() {
+            [chair] = JSON.parse(host.objects());
+            if (chair !== 1) return say('start', host.scene(), host.time(), JSON.parse(host.loading()));
             const about = JSON.parse(host.describe(1));
             say(JSON.parse(host.objects()), about.name, about.scene, about.scripts[0].name);
             say(host.sceneObject(1, 'chair'), JSON.parse(host.place(1, 'exit')).position);
@@ -47,11 +51,16 @@ const RULES: &str = "
         joined(about) { say(JSON.parse(about)); say(host.setOwner(1, 9), host.setOwner(1, 1)); },
         left: (id) => say('left', id),
         called(id, name, args, from) {
+            if (name === 'chair.go') {
+                try { host.loadScene(JSON.parse(args)); }
+                catch (error) { say(error.message); }
+                return;
+            }
             if (name === 'chair.look') return host.setView(from, ...JSON.parse(args));
             say(id, name, JSON.parse(args), from, JSON.parse(host.input(1)));
             host.send(0, 'player', from, 'heard', '[1]');
         },
-        flush() { host.setVar(1, 'chair.said', JSON.stringify(said)); },
+        flush() { host.setVar(chair, 'chair.said', JSON.stringify(said)); },
     };
 ";
 
@@ -84,6 +93,7 @@ fn game_with(config: &Config) -> Simulation {
     let prefab =
         json!({ "objects": [object("bag", "Bag", [0.0; 3], json!([collider, body, network]))] });
     let files = [
+        ("scenes/Other.scene.json", scene.clone()),
         ("scenes/Main.scene.json", scene),
         ("prefabs/Bag.prefab.json", prefab),
     ];
@@ -217,6 +227,45 @@ fn lets_scripts_say_where_a_player_looks_from() {
     assert!(!look(json!(["place", 0, 0, 0, 0])));
     assert!(look(json!(["place", 0, 95, 0, 0])));
     assert!(!look(json!(["own", 0, 0, 0, 0])));
+}
+
+#[test]
+fn takes_scripts_to_another_scene() {
+    let mut game = game();
+    let (chair, mut seen) = (game.world().scene_object("chair").unwrap(), 0);
+    let (id, name, data) = (1, "Ada".to_string(), json!(5));
+    game.add_player(PlayerInfo { id, name, data });
+    game.enter(1);
+    game.joined(1);
+    take(&mut game, chair, &mut seen);
+    let go = |game: &mut Simulation, scene: &str| {
+        let call = ClientMessage::Rpc {
+            id: chair,
+            name: "chair.go".to_string(),
+            args: json!(scene),
+            to: RpcTarget::Server,
+        };
+        game.receive(1, call);
+    };
+    go(&mut game, "scenes/None.scene.json");
+    assert!(!game.is_over());
+    let told = take(&mut game, chair, &mut seen);
+    assert_eq!(told, [json!(["scenes/None.scene.json is not loaded yet"])]);
+
+    go(&mut game, "scenes/Other.scene.json");
+    assert!(game.is_over());
+    game.stop();
+    let told = take(&mut game, chair, &mut seen);
+    assert_eq!(told, [json!(["stop", "scenes/Main.scene.json"])]);
+    game.start_next();
+    assert!(!game.is_over());
+    // The second one of the first scene was the bag. What is at the top of a file stays.
+    let chair = game.world().scene_object("chair").unwrap();
+    assert_eq!(chair, 3);
+    let told = take(&mut game, chair, &mut seen);
+    let ada = json!({ "id": 1, "name": "Ada", "data": 5 });
+    let start = json!(["start", "scenes/Other.scene.json", 0, [ada]]);
+    assert_eq!(told, [start, json!(["spawned", 3])]);
 }
 
 #[test]

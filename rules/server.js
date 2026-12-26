@@ -22,8 +22,8 @@ export function start(scripts) {
   for (const type of scripts) {
     if (type?.prototype instanceof NetworkScript) types.set(nameOf(type), type);
   }
-  const rules = new Rules(host, types);
-  addTimers(rules);
+  let rules = new Rules(host, types);
+  addTimers(() => rules);
   const { movements } = rules;
   const answered = (action) => (action(), host.numbers);
   movements.connect({
@@ -35,8 +35,13 @@ export function start(scripts) {
   globalThis.rules = Object.fromEntries(
     functions
       .filter((name) => name !== 'constructor')
-      .map((name) => [name, rules[name].bind(rules)]),
+      .map((name) => [name, (...args) => rules[name](...args)]),
   );
+  globalThis.rules.start = () => {
+    // Each scene has its own, but how things move is the same everywhere.
+    if (rules.isOver) rules = new Rules(host, types, movements);
+    rules.start();
+  };
   globalThis.rules.names = () => JSON.stringify([...types.keys()]);
   // The numbers of a step are behind those that the functions of the host answer with.
   const numbersAt = (start, count) => host.numbers.subarray(ANSWER + start, ANSWER + start + count);
@@ -62,10 +67,11 @@ function addGlobals(host) {
   globalThis.structuredClone = (value) => clone(value, new Map());
 }
 
+/** @param rules - Gives those of the scene that runs now. */
 function addTimers(rules) {
-  globalThis.setTimeout = (action, ms, ...args) => rules.setTimer(action, ms, args);
-  globalThis.setInterval = (action, ms, ...args) => rules.setTimer(action, ms, args, ms ?? 0);
-  globalThis.clearTimeout = globalThis.clearInterval = (id) => rules.clearTimer(id);
+  globalThis.setTimeout = (action, ms, ...args) => rules().setTimer(action, ms, args);
+  globalThis.setInterval = (action, ms, ...args) => rules().setTimer(action, ms, args, ms ?? 0);
+  globalThis.clearTimeout = globalThis.clearInterval = (id) => rules().clearTimer(id);
 }
 
 /** A value as a console shows it, in one line. */

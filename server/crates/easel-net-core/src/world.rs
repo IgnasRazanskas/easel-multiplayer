@@ -1,10 +1,9 @@
 use crate::config::Config;
-use crate::files::Files;
 use crate::kinds::{state_of_script, Kinds, Made};
+use crate::level::Level;
 use crate::loader::{Loader, Planned, Source};
 use crate::map::{seconds, Map, Tick, Track};
 use crate::movement::{words_of, Data, Path};
-use crate::packages::ComponentTypes;
 use crate::page::code_of;
 use crate::physics::{Body, BodyParts, Physics, Touch, STEP};
 use crate::predicted::Predicted;
@@ -33,8 +32,6 @@ const TELEPORT_TIME: f64 = 1.0;
 static NULL: Value = Value::Null;
 /// More variables than this are not taken from a player.
 const MAX_VARS: usize = 256;
-/// Scene objects with this tag say where players start.
-const SPAWN_POINT: &str = "spawn-point";
 
 /// What a ray hit. `object` is 0 for scenery.
 pub use crate::physics::RayHit;
@@ -220,6 +217,8 @@ struct Sent {
 pub struct World {
     loader: Loader,
     scene: String,
+    /// What takes its place at the end of this step.
+    next: Option<Box<Level>>,
     player_prefab: Option<String>,
     physics: Physics,
     kinds: Kinds,
@@ -248,19 +247,18 @@ pub struct World {
 }
 
 impl World {
-    pub(crate) fn new(
-        config: &Config,
-        files: Files,
-        types: ComponentTypes,
-        kinds: Kinds,
-    ) -> Result<Self> {
-        let loader = Loader::new(files, types);
-        let file = loader.scene(&config.scene)?;
+    pub(crate) fn new(config: &Config, level: Level, kinds: Kinds) -> Self {
+        Self::after(config, level, kinds, 0)
+    }
+
+    /// * `last_id` - The highest number that an object had before.
+    fn after(config: &Config, level: Level, kinds: Kinds, last_id: ObjectId) -> Self {
         let mut world = Self {
-            loader,
-            scene: config.scene.clone(),
+            loader: level.loader,
+            scene: level.path,
+            next: None,
             player_prefab: config.player_prefab.clone(),
-            physics: Physics::new(file.settings.gravity),
+            physics: Physics::new(level.gravity),
             kinds,
             map: None,
             late_steps: (config.late_inputs.clamp(0.0, 1.0) / STEP).round() as Tick,
@@ -270,35 +268,54 @@ impl World {
             loading: BTreeMap::new(),
             views: Views::new(config.view_distance),
             gone: Vec::new(),
-            spawn_points: Vec::new(),
+            spawn_points: level.spawn_points,
             next_spawn_point: 0,
-            last_id: 0,
+            last_id,
             tick: 0,
             outbox: Vec::new(),
             unannounced: HashSet::new(),
             events: VecDeque::new(),
             kicks: Vec::new(),
         };
-        let poses = file.poses(None)?;
-        for object in file.enabled() {
-            if object.tags.iter().any(|tag| tag == SPAWN_POINT) {
-                let pose = poses[&object.id];
-                world.spawn_points.push(Place {
-                    name: object.name.clone(),
-                    inside: None,
-                    position: pose.position,
-                    rotation: pose.rotation,
-                });
-            }
-        }
-        let plan = world.loader.plan(&file, None)?;
-        world.build(plan, 0, &Vars::new(), |id| Source::Scene(id.to_string()));
-        Ok(world)
+        world.build(level.plan, 0, &Vars::new(), |id| Source::Scene(id.to_string()));
+        world
+    }
+
+    // --- The scene -------------------------------------------------------------------------------
+
+    /// Moves all players to another scene, or to the same one from its start, at the end of this step. If it was
+    /// called more than once until then, the last scene counts. They stay connected and keep their id, name and
+    /// data; everything else is new, also the [`crate::Game`] and the behaviours.
+    ///
+    /// The scene is read now. If that fails, the game goes on as if nothing had been asked.
+    ///
+    /// * `path` - Below the `public` folder, such as `scenes/Arena.scene.json`.
+    pub fn load_scene(&mut self, path: &str) -> Result<()> {
+        self.next = Some(Box::new(Level::read(self.loader.afresh(), path)?));
+        Ok(())
+    }
+
+    /// Whether another scene is about to take the place of this one.
+    pub(crate) fn is_over(&self) -> bool {
+        self.next.is_some()
+    }
+
+    /// Puts the scene of [`World::load_scene`] in the place of this one, if there is any. Objects get other
+    /// numbers than all before, so what is still on its way about those cannot be about new ones. Everyone has
+    /// to load it.
+    pub(crate) fn start_next(&mut self, config: &Config) {
+        let Some(level) = self.next.take() else {
+            return;
+        };
+        let mut world = Self::after(config, *level, self.kinds.clone(), self.last_id);
+        world.loading = std::mem::take(&mut self.loading);
+        world.loading.append(&mut self.players);
+        *self = world;
     }
 
     // --- Time and players ------------------------------------------------------------------------
 
-    /// Seconds since the server started.
+    /// Seconds since the scene started.
     pub fn time(&self) -> f64 {
         self.tick as f64 * f64::from(STEP)
     }
@@ -313,7 +330,7 @@ impl World {
         &self.scene
     }
 
-    /// Those who are in the scene.
+    /// Those who are in the scene. After a change of the scene, they arrive again one after the other.
     pub fn players(&self) -> impl Iterator<Item = &PlayerInfo> {
         self.players.values()
     }
