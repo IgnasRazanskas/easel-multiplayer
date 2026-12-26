@@ -14,8 +14,8 @@ import {
 } from './server-files';
 import type { ServerPackages } from './server-packages';
 
-/** What the server reads of the game: scenes, prefabs and the meshes of colliders. */
-const SERVER_ASSET = /\.(?:scene\.json|prefab\.json|mesh\.glb)$/;
+/** What the server reads of the game: its tick rate, scenes, prefabs and the meshes of colliders. */
+const SERVER_ASSET = /^game-settings\.json$|\.(?:scene\.json|prefab\.json|mesh\.glb)$/;
 /** The same folder runs on both. */
 const READY_FOR: readonly System[] = ['windows', 'linux'];
 /** The program in a desktop app, and what it is started with. `index.js` finds its port by the name. */

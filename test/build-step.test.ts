@@ -44,7 +44,10 @@ async function build(changes: Partial<BuildStart> = {}, platform: Platform = 'wi
   const step = fake.steps.findLast((each) => each.id === id)!;
   await step.prepare!(start(changes));
   const needed = await step.needs?.(start(changes));
-  const files = ['scenes/Main.scene.json', 'a.prefab.json', 'wall.mesh.glb', 'wall.glb', 'a.js'];
+  const files = [
+    ...['game-settings.json', 'scenes/Main.scene.json', 'a.prefab.json'],
+    ...['wall.mesh.glb', 'wall.glb', 'a.js', 'data/game-settings.json'],
+  ];
   const built = {
     ...start(changes),
     game: { path: '/game', list: () => Promise.resolve(files.map((path) => ({ path, size: 1 }))) },
@@ -79,6 +82,7 @@ it('puts together what the server needs, for Windows and Linux', async () => {
     'game-server.exe': '/out/game-server.exe',
     'game-server': '/out/x86_64-unknown-linux-musl/game-server',
     'server.json': '{\n  "scene": "scenes/Main.scene.json",\n  "public": "public"\n}\n',
+    'public/game-settings.json': '/game/game-settings.json',
     'public/scenes/Main.scene.json': '/game/scenes/Main.scene.json',
     'public/a.prefab.json': '/game/a.prefab.json',
     'public/wall.mesh.glb': '/game/wall.mesh.glb',
@@ -106,6 +110,7 @@ it('takes the finished programs for a game without Rust code, with the rules of 
     'scripts.js': 'code',
     'scripts.js.map': 'map',
     'server.json': '{\n  "scene": "scenes/Main.scene.json",\n  "public": "public"\n}\n',
+    'public/game-settings.json': '/game/game-settings.json',
     'public/scenes/Main.scene.json': '/game/scenes/Main.scene.json',
     'public/a.prefab.json': '/game/a.prefab.json',
     'public/wall.mesh.glb': '/game/wall.mesh.glb',
@@ -157,7 +162,8 @@ it('puts the server into desktop apps, without the scripts as they were written'
     ],
   });
   expect([...written.keys()].sort()).toEqual([
-    ...['game-server.exe', 'public/a.prefab.json', 'public/scenes/Main.scene.json'],
+    ...['game-server.exe', 'public/a.prefab.json', 'public/game-settings.json'],
+    'public/scenes/Main.scene.json',
     ...['public/wall.mesh.glb', 'scripts.js', 'server.json', 'steam_api64.dll'],
   ]);
   expect(warnings).toEqual([]);
