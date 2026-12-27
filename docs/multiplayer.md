@@ -314,8 +314,8 @@ What the server does in a game is in the [rules of its scripts](scripts.md).
 
 ### Play and the server
 
-**Play** starts the server before the game, or restarts it, so it has the saved scenes and prefabs, `server.json` and scripts of now. That takes about a second. The
-Play window opens at once, and says what it waits for. **Start Without Waiting** starts the game right away. If the server cannot start, a notification and the
+**Play** starts the server before the game. If it runs already and no other game is open, Play restarts it, so it has the saved scenes and prefabs, `server.json` and
+scripts of now. That takes about a second. The Play window opens at once, and says what it waits for. **Start Without Waiting** starts the game right away. If the server cannot start, a notification and the
 [console](#server-output-in-the-play-window) say why, and the game starts without it.
 
 - The server runs the `scene` of `server.json`, not the one that is open, and reads the saved files, unlike Play, which shows unsaved changes
@@ -323,8 +323,11 @@ Play window opens at once, and says what it waits for. **Start Without Waiting**
 - A game that calls `connect()` without an address finds it. [`host()`](#hosting-in-the-game) works too.
 - **Test on Phone** does not start the server. Click **Start Server** or press Play first, and the game on the phone finds it as well.
 - The server stops when the last Play window is closed.
-- Because every Play restarts the server, games in windows that were open before are disconnected. For two players in one match choose **2 instances**, or connect the
-  earlier window again.
+- While another game of Play or Play in Editor is open, Play leaves a running server alone, and the new game joins the others on it. So for more players, press Play again, or choose
+  **2 instances**. A notification says that the server goes on.
+- Such a server still has the scenes, prefabs, `server.json` and scripts from when it started. After a change of those, close all games before you press Play, or click **Stop
+  Server** and then **Start Server**, which disconnects everyone.
+- Easel does not count phones and finished builds as open games. If only those play, Play restarts the server, and they have to connect again.
 - Windows can ask once whether the server may use the network. Only games on other computers and phones need that.
 
 A project with a server has two joined buttons in the toolbar, right of Play:

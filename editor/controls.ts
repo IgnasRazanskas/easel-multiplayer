@@ -8,6 +8,9 @@ import type { ServerPackages } from './server-packages';
 const NO_SERVER =
   'This project has no multiplayer server. File ▸ Add Multiplayer Server… adds one.';
 const NO_OUTPUT = 'The server has not printed anything yet.';
+/** What Play says if it leaves the server alone, as the new game may have newer files than that. */
+const GOES_ON =
+  'The server goes on, as other games are open. If you changed scenes or scripts, stop and start it.';
 /** Remembers that the user does not want Play to start the server. */
 const IS_OFF = 'server-off';
 
@@ -35,6 +38,11 @@ export function addServerControls(
   let kind: ServerKind | null = null;
   /** Whether it goes on when nobody plays anymore, because the user started it. */
   let isKept = true;
+  /**
+   * Whether games that are open can be connected to the server that runs. `easel.play.isPlaying` alone
+   * does not tell: when the server gets ready for a game, the window of that can be open already.
+   */
+  let hasGames = false;
   /** What tells the Play window that waits what is going on. */
   let tellPlay: ((step: string) => void) | null = null;
   /** Whether a click is being handled. Others are ignored meanwhile. */
@@ -53,6 +61,7 @@ export function addServerControls(
       const isStart = server.state.status === 'stopped';
       isBusy = true;
       isKept = true;
+      hasGames = easel.play.isPlaying;
       easel.storage.set(IS_OFF, isStart ? undefined : true);
       update();
       try {
@@ -111,7 +120,8 @@ export function addServerControls(
   };
   update();
 
-  // Before the game connects, so that the server has the scenes and the code of now.
+  // Before the game connects, so that the server has the scenes and the code of now. Not while others
+  // play, as that would end their match, and the new game would be alone on the new server.
   easel.play.before(async ({ message, signal }) => {
     const isWanted = kind !== null && !isOff();
     // It goes on if the user does not want to wait.
@@ -119,8 +129,11 @@ export function addServerControls(
       signal.addEventListener('abort', () => resolve(), { once: true });
     });
     const parts = [prepareWalking(isWanted ? () => undefined : message)];
-    if (isWanted) {
+    if (isWanted && hasGames && easel.play.isPlaying && server.state.status === 'running') {
+      easel.notify(GOES_ON);
+    } else if (isWanted) {
       if (server.state.status === 'stopped') isKept = false;
+      hasGames = true;
       tellPlay = (step) =>
         message(`The server is ${step}\nThe console below shows what it prints.`);
       parts.push(server.restart());
@@ -129,6 +142,7 @@ export function addServerControls(
     tellPlay = null;
   });
   easel.play.onStop(() => {
+    hasGames = false;
     if (!isKept) server.stop().catch((error: unknown) => console.error(error));
   });
 
@@ -157,8 +171,13 @@ export function addServerControls(
     update();
     onKind(kind);
   };
-  // It can run already when the window was loaded again.
-  server.find().catch((error: unknown) => console.error(error));
+  // It can run already when the window was loaded again, and the games are still open then.
+  server
+    .find()
+    .then(() => {
+      if (server.state.status !== 'stopped') hasGames ||= easel.play.isPlaying;
+    })
+    .catch((error: unknown) => console.error(error));
   return {
     describe() {
       const { printed } = server;

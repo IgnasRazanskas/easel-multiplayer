@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import instructions from '../ai/instructions.md?raw';
 import { activate } from '../editor/index';
-import { FakeEasel, type FakeProgram } from './fake-easel';
+import { FakeEasel, FakeProgram } from './fake-easel';
 
 let fake: FakeEasel;
 const toggle = () => fake.commands.get('server')!;
@@ -186,6 +186,61 @@ it('restarts the server before each game, unless nobody waits', async () => {
   stopping.abort();
   await skipped;
   await vi.waitFor(() => expect(fake.started).toHaveLength(3));
+  expect(latest().isRunning).toBe(true);
+});
+
+it('leaves the server alone while others play on it', async () => {
+  const start = { message: vi.fn(), signal: new AbortController().signal };
+  fake.project.set(CRATE, '');
+  await activate(fake.easel);
+  /** Presses Play while the server is not needed anew. */
+  const join = async (): Promise<void> => {
+    const count = fake.started.length;
+    await fake.beforePlay(start);
+    expect(fake.started).toHaveLength(count);
+    expect(latest().isRunning).toBe(true);
+    expect(fake.notices.at(-1)).toContain('The server goes on');
+  };
+  /** Presses Play, which starts the server or restarts it. */
+  const play = async (): Promise<void> => {
+    const count = fake.started.length;
+    // As if another package got ready first, so the window of this game is open by now.
+    fake.isPlaying = true;
+    const waiting = fake.beforePlay(start);
+    await vi.waitFor(() => expect(fake.started).toHaveLength(count + 1));
+    latest().print('x is open on port 1');
+    await waiting;
+  };
+
+  await click('server');
+  latest().print('x is open on port 1');
+  await play();
+  await join();
+  await join();
+  // Nobody plays anymore, so the next game gets a server with the files of now.
+  fake.endPlay();
+  await play();
+  await join();
+  // One that ended by itself has nobody on it either.
+  latest().end(1);
+  await play();
+
+  // Games that are open can connect to one that the user starts, too.
+  await click('server');
+  await click('server');
+  latest().print('x is open on port 1');
+  await join();
+});
+
+it('leaves the server alone after the editor was loaded again while others play', async () => {
+  fake.project.set(CRATE, '');
+  fake.started.push(new FakeProgram());
+  fake.stored.set('port', 1);
+  fake.isPlaying = true;
+  await activate(fake.easel);
+  await vi.waitFor(() => expect(fake.console.status).toBe('running on port 1'));
+  await fake.beforePlay({ message: vi.fn(), signal: new AbortController().signal });
+  expect(fake.started).toHaveLength(1);
   expect(latest().isRunning).toBe(true);
 });
 

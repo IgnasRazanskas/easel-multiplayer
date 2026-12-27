@@ -385,7 +385,7 @@ A game with [a server in Rust](rust-server.md) gets one that is compiled from `s
 - **Play** waits for it as for the server. If it cannot be built, a notification says why, and the game starts without prediction.
 - `npm run build` and **Build Game** stop with the reason. `npm run dev` prints it and goes on. For these two commands, the game needs an `easel-packages.mjs` of a recent Easel:
   **Get What It Needs…** in the Package Manager updates it. Without that, use the file that the last Play made.
-- After a change in `server/movement/`, press Play again, or restart both the server and `npm run dev`.
+- After a change in `server/movement/`, close all games and press Play again, or restart both the server and `npm run dev`.
 
 The game and the server each know which code and which scene they were made of. If those differ, the game says so in the console, **does not predict**, and
 shows its character where the server says. The reason is mostly a scene that was not saved, or a server that was not started again.

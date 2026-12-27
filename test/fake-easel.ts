@@ -97,6 +97,8 @@ export class FakeEasel {
   console!: FakeConsole;
   /** What Play does before a game starts. */
   beforePlay!: (start: PlayStart) => void | Promise<void>;
+  /** Whether a Play window is open. */
+  isPlaying = false;
   /** Closes the last Play window. */
   endPlay!: () => void;
   /** Tells the package that files may have changed. */
@@ -132,6 +134,24 @@ export class FakeEasel {
       .map(([path, text]) => ({ path, size: text.length }));
   }
 
+  private createPlay() {
+    const isPlaying = (): boolean => this.isPlaying;
+    return {
+      get isPlaying() {
+        return isPlaying();
+      },
+      before: (prepare: (start: PlayStart) => void | Promise<void>) => {
+        this.beforePlay = prepare;
+      },
+      onStop: (listener: () => void) => {
+        this.endPlay = () => {
+          this.isPlaying = false;
+          listener();
+        };
+      },
+    };
+  }
+
   /** Easel has other functions for files of the game. */
   private outside(path: string): string {
     if (path.startsWith('public/')) throw new Error(`${path} is in public/. Use easel.assets.`);
@@ -145,6 +165,7 @@ export class FakeEasel {
   }
 
   readonly easel = {
+    play: this.createPlay(),
     package: {
       ...{ name: 'easel-net', title: 'Multiplayer' },
       url: (path: string) => `own:${path}`,
@@ -232,14 +253,6 @@ export class FakeEasel {
           show: vi.fn(),
         }) as unknown as FakeConsole;
         return this.console;
-      },
-    },
-    play: {
-      before: (prepare: (start: PlayStart) => void | Promise<void>) => {
-        this.beforePlay = prepare;
-      },
-      onStop: (listener: () => void) => {
-        this.endPlay = listener;
       },
     },
     build: {
