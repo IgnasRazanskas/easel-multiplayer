@@ -1,7 +1,7 @@
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import instructions from '../ai/instructions.md?raw';
 import { activate } from '../editor/index';
-import { FakeEasel, FakeProgram } from './fake-easel';
+import { FakeEasel, type FakeProgram } from './fake-easel';
 
 let fake: FakeEasel;
 const toggle = () => fake.commands.get('server')!;
@@ -63,7 +63,10 @@ it('starts the server, says when games can join, and stops it', async () => {
 
   latest().print('x is open on port 7777');
   expect(fake.notices).toEqual(['The server is running on port 7777.']);
-  expect(toggle()).toMatchObject({ isBusy: false, tip: 'It is running on port 7777.' });
+  expect(toggle()).toMatchObject({
+    isBusy: false,
+    tip: 'It is running on port 7777, until you stop it.',
+  });
   expect(fake.console).toMatchObject({ status: 'running on port 7777', problem: null });
   await click('server');
   expect(latest().isRunning).toBe(false);
@@ -118,7 +121,8 @@ it('tells everywhere what is wrong in a rule, and the AI all that the server pri
   await vi.waitFor(() => expect(fake.console.problem).toBe(error + place));
   expect(fake.console.errors).toBe(`${error}${place}\n`);
   expect(fake.console.status).toBe('running on port 1');
-  expect(read()).toContain(`running on port 1.\n${steam}x is open on port 1\n${error}`);
+  expect(read()).toContain('running on port 1. The user started it, and has to stop and start it');
+  expect(read()).toContain(`\n${steam}x is open on port 1\n${error}`);
 
   // It goes on, so the same error again is no news.
   fake.console.problem = null;
@@ -132,116 +136,150 @@ it('tells everywhere what is wrong in a rule, and the AI all that the server pri
   expect(fake.console.problem).toBeNull();
 });
 
-it('starts the server with each game, and stops it after the last one', async () => {
+describe('Play', () => {
   const start = { message: vi.fn(), signal: new AbortController().signal };
-  await activate(fake.easel);
-  await fake.beforePlay(start);
-  expect([fake.started, start.message.mock.calls]).toEqual([[], []]);
-
-  fake.project.set(CRATE, '');
-  fake.changed();
-  await vi.waitFor(() => expect(toggle().isHidden).toBe(false));
-  const play = async (count: number): Promise<void> => {
+  const OPEN = 'x is open on port 1';
+  /** Presses Play, which starts a server. */
+  const playAndStart = async (): Promise<void> => {
+    const count = fake.started.length;
     const waiting = fake.beforePlay(start);
-    await vi.waitFor(() => expect(fake.started).toHaveLength(count));
-    latest().print('x is open on port 1');
+    await vi.waitFor(() => expect(fake.started).toHaveLength(count + 1));
+    latest().print(OPEN);
     await waiting;
   };
-  await play(1);
-  expect(fake.notices).toEqual([]);
-  await play(2);
-  fake.endPlay();
-  await vi.waitFor(() => expect(latest().isRunning).toBe(false));
-
-  // One that the user started goes on, and one that the user stopped stays off.
-  await click('server');
-  latest().print('x is open on port 1');
-  await play(4);
-  fake.endPlay();
-  await new Promise((done) => setTimeout(done, 10));
-  expect(latest().isRunning).toBe(true);
-  await click('server');
-  await fake.beforePlay(start);
-  expect(fake.started).toHaveLength(4);
-  expect(fake.console.status).toBe('turned off');
-});
-
-it('restarts the server before each game, unless nobody waits', async () => {
-  fake.project.set(CRATE, '');
-  await activate(fake.easel);
-  const message = vi.fn();
-  const stopping = new AbortController();
-  const start = { message, signal: stopping.signal };
-  await click('server');
-  latest().print('x is open on port 1');
-  let isReady = false;
-  const waiting = Promise.resolve(fake.beforePlay(start)).then(() => (isReady = true));
-  await vi.waitFor(() => expect(fake.started).toHaveLength(2));
-  expect(message.mock.calls.at(-1)![0]).toContain('The server is being built…');
-  expect(isReady).toBe(false);
-  latest().print('x is open on port 1');
-  await waiting;
-
-  const skipped = fake.beforePlay(start);
-  stopping.abort();
-  await skipped;
-  await vi.waitFor(() => expect(fake.started).toHaveLength(3));
-  expect(latest().isRunning).toBe(true);
-});
-
-it('leaves the server alone while others play on it', async () => {
-  const start = { message: vi.fn(), signal: new AbortController().signal };
-  fake.project.set(CRATE, '');
-  await activate(fake.easel);
-  /** Presses Play while the server is not needed anew. */
-  const join = async (): Promise<void> => {
+  /** Presses Play, which leaves everything as it is. */
+  const playOnly = async (): Promise<void> => {
     const count = fake.started.length;
     await fake.beforePlay(start);
     expect(fake.started).toHaveLength(count);
+  };
+  const startByHand = async (): Promise<void> => {
+    await click('server');
+    latest().print(OPEN);
+  };
+  /** Enough for a server to end, if it was told to. */
+  const settle = () => new Promise((done) => setTimeout(done, 10));
+
+  beforeEach(() => {
+    start.message.mockClear();
+    fake.project.set(CRATE, '');
+  });
+
+  it('starts a server with the first game if none runs, which ends with the last one', async () => {
+    await activate(fake.easel);
+    await playAndStart();
+    expect(start.message.mock.calls.flat().join()).toContain('The server is being built…');
+    expect(fake.notices).toEqual([]);
+    expect(toggle().tip).toBe('It is running on port 1, until the last game is closed.');
+    // More players join the first one.
+    await playOnly();
+    await playOnly();
     expect(latest().isRunning).toBe(true);
     expect(fake.notices.at(-1)).toContain('The server goes on');
-  };
-  /** Presses Play, which starts the server or restarts it. */
-  const play = async (): Promise<void> => {
-    const count = fake.started.length;
-    // As if another package got ready first, so the window of this game is open by now.
-    fake.isPlaying = true;
-    const waiting = fake.beforePlay(start);
-    await vi.waitFor(() => expect(fake.started).toHaveLength(count + 1));
-    latest().print('x is open on port 1');
+    fake.endPlay();
+    await vi.waitFor(() => expect(latest().isRunning).toBe(false));
+
+    await playAndStart();
+    latest().end(1); // by itself, so the next game needs another one
+    await playAndStart();
+    // Stopping it by hand is about this one only.
+    await click('server');
+    expect(latest().isRunning).toBe(false);
+    await playAndStart();
+    // The next game comes while the server of the last one ends.
+    fake.endPlay();
+    await playAndStart();
+    expect(latest().isRunning).toBe(true);
+  });
+
+  it('leaves a server alone that the user started, whatever is opened and closed', async () => {
+    await activate(fake.easel);
+    await startByHand();
+    for (let i = 0; i < 2; i++) {
+      await playOnly();
+      await playOnly();
+      fake.endPlay();
+      await settle();
+    }
+    expect(fake.started).toHaveLength(1);
+    expect(latest().isRunning).toBe(true);
+    await click('server');
+    expect(latest().isRunning).toBe(false);
+  });
+
+  it('waits for a server that is about to run, unless nobody wants to wait', async () => {
+    await activate(fake.easel);
+    await click('server');
+    let isReady = false;
+    const waiting = Promise.resolve(fake.beforePlay(start)).then(() => (isReady = true));
+    await settle();
+    expect(start.message.mock.calls.at(-1)![0]).toContain('The server is being built…');
+    expect(isReady).toBe(false);
+    latest().print(OPEN);
     await waiting;
-  };
+    expect(fake.started).toHaveLength(1);
 
-  await click('server');
-  latest().print('x is open on port 1');
-  await play();
-  await join();
-  await join();
-  // Nobody plays anymore, so the next game gets a server with the files of now.
-  fake.endPlay();
-  await play();
-  await join();
-  // One that ended by itself has nobody on it either.
-  latest().end(1);
-  await play();
+    await click('server');
+    const skipping = new AbortController();
+    const skipped = fake.beforePlay({ ...start, signal: skipping.signal });
+    skipping.abort();
+    await skipped;
+    await vi.waitFor(() => expect(fake.started).toHaveLength(2));
+    expect(latest().isRunning).toBe(true);
+  });
 
-  // Games that are open can connect to one that the user starts, too.
-  await click('server');
-  await click('server');
-  latest().print('x is open on port 1');
-  await join();
-});
+  it('starts none if the user turned that off in the menu beside Play', async () => {
+    await activate(fake.easel);
+    const option = fake.commands.get('server-with-play')!;
+    await vi.waitFor(() => expect(option.isHidden).toBe(false));
+    expect(option).toMatchObject({ title: 'Start Server with Play', menu: 'play', isActive: true });
+    void click('server-with-play');
+    expect(option.isActive).toBe(false);
+    await playOnly();
+    expect(start.message).not.toHaveBeenCalled();
+    const { run } = fake.tools.find(({ name }) => name === 'read_server')!;
+    expect(run({}, start)).toContain('“Start Server with Play” is off');
+    // One that runs is there for games all the same, and still off after a reload.
+    await startByHand();
+    await playOnly();
+    await click('server');
+    await activate(fake.easel);
+    expect(fake.commands.get('server-with-play')!.isActive).toBe(false);
+    void click('server-with-play');
+    await playAndStart();
+  });
 
-it('leaves the server alone after the editor was loaded again while others play', async () => {
-  fake.project.set(CRATE, '');
-  fake.started.push(new FakeProgram());
-  fake.stored.set('port', 1);
-  fake.isPlaying = true;
-  await activate(fake.easel);
-  await vi.waitFor(() => expect(fake.console.status).toBe('running on port 1'));
-  await fake.beforePlay({ message: vi.fn(), signal: new AbortController().signal });
-  expect(fake.started).toHaveLength(1);
-  expect(latest().isRunning).toBe(true);
+  it('starts a server in projects that have one, also in an Easel without that setting', async () => {
+    fake.project.clear();
+    await activate(fake.easel);
+    await playOnly();
+    expect(start.message).not.toHaveBeenCalled();
+    expect(fake.commands.get('server-with-play')!.isHidden).toBe(true);
+
+    fake.commands.clear();
+    fake.project.set(CRATE, '');
+    await activate({ ...fake.easel, apiVersion: 6 });
+    expect(fake.commands.has('server-with-play')).toBe(false);
+    await playAndStart();
+  });
+
+  it('knows who started the server after the window was loaded again', async () => {
+    await activate(fake.easel);
+    await playAndStart();
+    await activate(fake.easel);
+    await vi.waitFor(() => expect(fake.console.status).toBe('running on port 1'));
+    await playOnly();
+    fake.endPlay();
+    await vi.waitFor(() => expect(latest().isRunning).toBe(false));
+
+    await startByHand();
+    await activate(fake.easel);
+    await vi.waitFor(() => expect(fake.console.status).toBe('running on port 1'));
+    await playOnly();
+    fake.endPlay();
+    await settle();
+    expect(latest().isRunning).toBe(true);
+  });
 });
 
 it('adds the settings of a server, and Rust code only for those who want it', async () => {

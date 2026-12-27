@@ -314,27 +314,29 @@ What the server does in a game is in the [rules of its scripts](scripts.md).
 
 ### Play and the server
 
-**Play** starts the server before the game. If it runs already and no other game is open, Play restarts it, so it has the saved scenes and prefabs, `server.json` and
-scripts of now. That takes about a second. The Play window opens at once, and says what it waits for. **Start Without Waiting** starts the game right away. If the server cannot start, a notification and the
+If no server runs, **Play** starts one before the game, with the saved scenes and prefabs, `server.json` and scripts of now. That takes about a second. It
+stops when the last game is closed. If a server runs already, Play leaves it alone, and the new game joins the others on it. The Play window opens at once, and says what it waits for. **Start Without Waiting** starts the game right away. If the server cannot start, a notification and the
 [console](#server-output-in-the-play-window) say why, and the game starts without it.
 
 - The server runs the `scene` of `server.json`, not the one that is open, and reads the saved files, unlike Play, which shows unsaved changes
   too. So save before you press Play.
 - A game that calls `connect()` without an address finds it. [`host()`](#hosting-in-the-game) works too.
 - **Test on Phone** does not start the server. Click **Start Server** or press Play first, and the game on the phone finds it as well.
-- The server stops when the last Play window is closed.
-- While another game of Play or Play in Editor is open, Play leaves a running server alone, and the new game joins the others on it. So for more players, press Play again, or choose
-  **2 instances**. A notification says that the server goes on.
-- Such a server still has the scenes, prefabs, `server.json` and scripts from when it started. After a change of those, close all games before you press Play, or click **Stop
-  Server** and then **Start Server**, which disconnects everyone.
-- Easel does not count phones and finished builds as open games. If only those play, Play restarts the server, and they have to connect again.
+- **Who started the server decides when it stops.** One that Play or Play in Editor started stops with the last of these games. One that you started with **Start Server** runs until you click
+  **Stop Server**, open another project or close Easel, however many games you open and close.
+- For more players, press Play again, or choose **2 instances**.
+- A server keeps the scenes, prefabs, `server.json` and scripts from when it started. For changed ones, close all games and press Play again. If you started it yourself, click **Stop
+  Server** and then **Start Server**, which disconnects everyone. When Play leaves a server alone, a notification reminds of that.
+- **Start Server with Play**, in the menu of the arrow (**▾**) beside Play, is on by default. While it is off, Play never starts a server: click **Start Server** yourself, or games
+  that call `connect()` find none. Easel remembers it for you and this project. It is only there in projects with a server, and in versions of Easel with `easel.apiVersion` 7 or more; in older
+  ones Play always starts the server. Clicking **Stop Server** does not change it, so the next Play starts a server again.
+- Phones and finished builds do not count as open games. A server that Play started stops with the last game on the computer, also if they still play. Start it yourself for those.
 - Windows can ask once whether the server may use the network. Only games on other computers and phones need that.
 
 A project with a server has two joined buttons in the toolbar, right of Play:
 
-- The **server** button (tooltip **Start Server** or **Stop Server**) is blue while the server runs. A server that you start with it goes on when nobody plays, until you click it again,
-  open another project or close Easel. After **Stop Server**, Play does not start the server anymore, until you click **Start Server**. Easel remembers that for you and this
-  project.
+- The **server** button (tooltip **Start Server** or **Stop Server**) is blue while the server runs, and stops also one that Play started. Its tooltip says until when the server
+  runs.
 - The **output** button (tooltip **Show Server Console**) opens the [**Server Console**](#server-console) panel, or brings it to the front.
 
 ### Server Console
@@ -354,7 +356,7 @@ itself, stands above the text and in the **Console** of Easel until the server s
 In a project with a server, the console of each game is split in
 two when open: the messages of the game on the left, and on the right what the server of the
 editor prints. A line above it says
-**Server Console · running on port 7777**, **starting…**, **being downloaded… 40%**, **not running**, **turned off** or **stopped:** and why. It
+**Server Console · running on port 7777**, **starting…**, **being downloaded… 40%**, **not running** or **stopped:** and why. It
 follows new output, unless you scrolled up, and keeps the last 50,000 characters since the server was
 started or restarted.
 

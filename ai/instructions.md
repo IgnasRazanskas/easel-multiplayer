@@ -4,8 +4,8 @@ Read the page `easel-net/multiplayer` before work on multiplayer, and `easel-net
   `@synced`, `@server`, `@all` and `@owner` in comments. They run alone too: never write a second version for single player.
 - To move everyone to another scene, a rule calls `this.app.network.loadScene('scenes/Arena.scene.json')`, never each game. Only the
   players stay: spawn characters in `playerJoined`, which runs in every scene. `connect()` loads the scene itself.
-- The tool `easel_net_add_server` adds `server/server.json`. Without it, players are alone. Play starts the server with the saved files,
-  but not anew while games are open: close them after a change. Add Rust (`rust: true`) only if the user wants it:
+- The tool `easel_net_add_server` adds `server/server.json`. Without it, players are alone. Play starts the server, but a
+  running one keeps its files: `easel_net_read_server` says how to renew it. Add Rust (`rust: true`) only if the user wants it:
   `easel-net/rust-server`.
 - What all players share needs a `network-object`: authority `owner` for the character of a player, `server` for the rest.
 - For characters that react at once and cannot cheat, use authority `server` and

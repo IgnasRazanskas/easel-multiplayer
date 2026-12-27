@@ -1,3 +1,5 @@
+// Written by Easel, for code editors. “Update Types” in the Package Manager writes it again.
+
 /**
  * What a package can do in the Easel editor. A package extends the editor with a module in its
  * `editor/` folder that exports `activate`:
@@ -331,6 +333,11 @@ export interface SceneObject {
   readonly children: readonly string[];
   readonly enabled: boolean;
   readonly tags: readonly string[];
+  /**
+   * True if it never moves, because it or an object that it is in is Static. Older Easels do not have
+   * this, and refuse it in `create` and `update`: check with `'static' in object`.
+   */
+  readonly static: boolean;
   /** Relative to the parent, like `rotation` and `scale`. */
   readonly position: Vec3;
   /** Euler angles in degrees. */
@@ -345,6 +352,8 @@ export interface ObjectFields {
   name?: string;
   enabled?: boolean;
   tags?: string[];
+  /** That it never moves, with everything in it, so that the game can draw it faster. */
+  static?: boolean;
   position?: Vec3;
   rotation?: Vec3;
   scale?: Vec3;
@@ -370,6 +379,12 @@ export interface ObjectChange extends ObjectFields {
  * step, and all calls inside `step` are one together.
  */
 export interface SceneAccess {
+  /**
+   * The file that is open, below `public/`, such as `scenes/Main.scene.json`, or that of the prefab in
+   * prefab mode. Null for a scene that was not saved yet or is outside of `public/`. It is another one
+   * after `opened`, and also when the file is moved or the scene is saved under another name.
+   */
+  readonly path: string | null;
   /** All objects, parents before their children. */
   objects(): SceneObject[];
   get(id: string): SceneObject | null;
@@ -430,7 +445,10 @@ export interface Commands {
 export interface Command extends Added {
   title: string;
   tip: string;
-  /** For a command that switches something: whether it is on, which its button in the toolbar shows. */
+  /**
+   * For a command that switches something: whether it is on. Its button in the toolbar shows that, and a
+   * check mark in the menu of Play.
+   */
   isActive: boolean;
   /** Whether it does something that takes a while, which its button in the toolbar shows. */
   isBusy: boolean;
@@ -445,10 +463,11 @@ export interface CommandOptions {
   shortcut?: string;
   /**
    * Where it is: in the **Packages** menu of the window, which is the default, in its **File** menu, or
-   * in the **+** menu of the Hierarchy for what adds objects to the scene. `'none'` is for a button in
-   * the toolbar that needs no menu.
+   * in the **+** menu of the Hierarchy for what adds objects to the scene. `'play'` is the menu of the
+   * arrow beside Play, for settings of it, and needs `apiVersion` 7. `'none'` is for a button in the
+   * toolbar that needs no menu.
    */
-  menu?: 'packages' | 'file' | 'create' | 'none';
+  menu?: 'packages' | 'file' | 'create' | 'play' | 'none';
   /** Also adds it to the menu of a right-click on objects, in the Scene view and the Hierarchy. */
   forObjects?: boolean;
   /** Also adds a button with the icon to the toolbar, beside Play. Those of one package are joined. */

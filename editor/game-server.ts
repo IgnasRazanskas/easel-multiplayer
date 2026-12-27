@@ -108,9 +108,13 @@ export class GameServer {
         if (turn === this.turn) this.change({ ...STOPPED, problem });
       }
     });
-    if (this.state.status === 'starting') {
-      await new Promise<void>((resolve) => this.waiting.push(resolve));
-    }
+    await this.settled();
+  }
+
+  /** Resolves once it is not starting anymore: games can connect, or it ended. */
+  async settled(): Promise<void> {
+    if (this.state.status !== 'starting') return;
+    await new Promise<void>((resolve) => this.waiting.push(resolve));
   }
 
   /** Ends it, if it runs. Resolves when its port is free again. */
