@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.1.0
 
 - Fixed: pressing Play again while other games were open restarted the server and disconnected them, so the
   new game was alone. Play no longer touches a server that runs, and the new game joins the others.
