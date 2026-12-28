@@ -56,6 +56,7 @@ const RULES: &str = "
                 catch (error) { say(error.message); }
                 return;
             }
+            if (name === 'chair.push') return host.impulseAt(...JSON.parse(args));
             if (name === 'chair.look') return host.setView(from, ...JSON.parse(args));
             say(id, name, JSON.parse(args), from, JSON.parse(host.input(1)));
             host.send(0, 'player', from, 'heard', '[1]');
@@ -145,6 +146,30 @@ fn gives_scripts_the_world() {
         .world_mut()
         .spawn(Spawn::new("prefabs/Bag.prefab.json"));
     assert_eq!(bag.unwrap(), 3);
+}
+
+#[test]
+fn lets_scripts_push_at_a_point() {
+    let mut game = game();
+    game.tick();
+    let (id, name) = (1, "Ada".to_string());
+    game.add_player(PlayerInfo { id, name, data: Value::Null });
+    game.enter(1);
+    game.joined(1);
+    let bag = Spawn::new("prefabs/Bag.prefab.json").at([9.0, 0.0, 0.0]);
+    let bag = game.world_mut().spawn(bag).unwrap();
+    let push = ClientMessage::Rpc {
+        id: 1,
+        name: "chair.push".into(),
+        // Up, at its right side.
+        args: json!([bag, 0, 1, 0, 9.5, 0, 0]),
+        to: RpcTarget::Server,
+    };
+    game.receive(1, push);
+    game.tick();
+    let world = game.world();
+    assert!(world.velocity(bag)[1] > 0.9, "{:?}", world.velocity(bag));
+    assert!(world.rotation(bag)[2] > 0.01, "{:?}", world.rotation(bag));
 }
 
 #[test]

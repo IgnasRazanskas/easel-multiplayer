@@ -15,10 +15,14 @@ export interface SceneObject {
 export class FakeBody {
   remote = false;
   speed = 0;
+  /** The pushes at a point, with that point. */
+  readonly pushes: number[][] = [];
   /** What scripts of the game use to move it. */
   readonly body = {
     linvel: () => ({ x: 0, y: this.speed, z: 0 }),
     setLinvel: ({ y }: { y: number }) => void (this.speed = y),
+    applyImpulseAtPoint: (impulse: Vec3, point: Vec3) =>
+      void this.pushes.push([...impulse.toArray(), ...point.toArray()]),
   };
 
   constructor(

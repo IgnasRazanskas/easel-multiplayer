@@ -371,6 +371,13 @@ impl Physics {
         }
     }
 
+    /// Newton seconds, at a point of the world. Away from the center of mass, this turns the body too.
+    pub fn apply_impulse_at(&mut self, body: Body, impulse: Vec3, at: Vec3) {
+        if let Some(rigid) = self.bodies.get_mut(body.0) {
+            rigid.apply_impulse_at_point(vector(impulse), point(at), true);
+        }
+    }
+
     /// Pushes a Dynamic body until it goes on with a velocity, with a force in newton for one step.
     pub fn push(&mut self, body: Body, velocity: Vec3, force: f32) {
         let dt = self.parameters.dt;
@@ -787,6 +794,29 @@ mod tests {
         assert_eq!(hit.unwrap().object, 5);
         let hit = physics.raycast([0.0, 5.0, 0.0], [0.0, -2.0, 0.0], 10.0, Some(body));
         assert_eq!(hit.unwrap().object, 0);
+    }
+
+    #[test]
+    fn turns_a_box_that_is_pushed_beside_its_center() {
+        let mut physics = Physics::new([0.0; 3], TickRate::default());
+        let (body, _) = physics.add(BodyParts {
+            pose: &Pose::default(),
+            rigidbody: Some(Rigidbody::default()),
+            collider: Some(Collider::default()),
+            character: None,
+            geometry: None,
+            object: 5,
+        });
+        physics.apply_impulse_at(body, [0.0, 1.0, 0.0], [0.0; 3]);
+        physics.step();
+        let (_, turned) = physics.pose(body).unwrap();
+        assert!(turned[2].abs() < 1e-6, "{turned:?}");
+        // Up at its right side, so it turns to the left around Z.
+        physics.apply_impulse_at(body, [0.0, 1.0, 0.0], [0.5, 0.0, 0.0]);
+        physics.step();
+        let (_, turned) = physics.pose(body).unwrap();
+        assert!(turned[2] > 0.01, "{turned:?}");
+        assert!((physics.velocity(body)[1] - 2.0).abs() < 0.01);
     }
 
     #[test]

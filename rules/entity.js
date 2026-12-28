@@ -186,10 +186,18 @@ class RulesBody {
     this.#entity.host.setVelocity(this.#entity.id, x, y, z);
   }
 
-  /** Pushes it once, in newton seconds. */
-  applyImpulse({ x, y, z }) {
+  /**
+   * Pushes it once, in newton seconds.
+   *
+   * @param point - Where in the world. Beside its center of mass, this turns it too. Without a point, it is
+   * pushed at the center.
+   */
+  applyImpulse({ x, y, z }, point) {
+    const { host, id } = this.#entity;
     check('applyImpulse', x, y, z);
-    this.#entity.host.impulse(this.#entity.id, x, y, z);
+    if (!point) return host.impulse(id, x, y, z);
+    check('The point of applyImpulse', point.x, point.y, point.z);
+    host.impulseAt(id, x, y, z, point.x, point.y, point.z);
   }
 
   /** Puts it at rest where the entity is. */

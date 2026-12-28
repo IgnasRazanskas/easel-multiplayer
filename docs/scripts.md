@@ -157,7 +157,7 @@ PlayCanvas and Easel, with the same names:
 | `setPosition`, `setRotation`, `setEulerAngles`, `translate`, `rotate`              | Move it, in the world. Games show it moving smoothly                                                                 |
 | `getLocalScale`, `setLocalScale`                                                   | Its size. Games only see it with **Sync Scale**, and its collider keeps its size                                     |
 | `physics.velocity`                                                                 | Metres per second, to read and to set                                                                                |
-| `physics.applyImpulse(impulse)`                                                    | Pushes it once                                                                                                       |
+| `physics.applyImpulse(impulse, point)`                                             | Pushes it once, in newton seconds. At a `point` of the world, it turns too. Without one, at the center               |
 | `physics.character.move(delta)`, `.jump(speed)`, `.grounded`                       | For a Character Controller                                                                                           |
 | `network.id`, `network.owner`, `network.setOwner(player)`                          | Its number, and the player that it belongs to. `setOwner(null)` is nobody                                            |
 | `network.prefab`                                                                   | The path of the prefab that it was spawned from. Null for an object of the scene. Games have it too                  |

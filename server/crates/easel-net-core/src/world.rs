@@ -753,6 +753,14 @@ impl World {
         }
     }
 
+    /// Pushes a Dynamic body once at a point of the world, in newton seconds. Beside its center of mass,
+    /// this turns it too.
+    pub fn apply_impulse_at(&mut self, id: ObjectId, impulse: Vec3, point: Vec3) {
+        if let Some(body) = self.body(id) {
+            self.physics.apply_impulse_at(body, impulse, point);
+        }
+    }
+
     /// Moves an object with a Character Controller by some metres in this tick, around obstacles.
     pub fn move_character(&mut self, id: ObjectId, delta: Vec3) {
         if let Some(body) = self.body(id) {

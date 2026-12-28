@@ -196,6 +196,35 @@ it('takes nothing on trust that a game calls', async () => {
   );
 });
 
+it('pushes an object at its center or at a point', async () => {
+  class Crate extends NetworkScript {
+    static scriptTags = [];
+    serverStart(): void {
+      type Push = (impulse: Vec3, point?: Vec3) => void;
+      const { physics } = this.entity as unknown as { physics: { applyImpulse: Push } };
+      physics.applyImpulse(new Vec3(0, 60, 0));
+      physics.applyImpulse(new Vec3(1, 2, 3), new Vec3(4, 5, 6));
+      try {
+        physics.applyImpulse(new Vec3(1, 2, 3), new Vec3(4, NaN, 6));
+      } catch (error) {
+        said.push((error as Error).message);
+      }
+    }
+  }
+  register(Crate, 'crate');
+  const crate = object(
+    'Crate',
+    ...[{ type: 'rigidbody', gravityScale: 0 }, networked, { type: 'script:crate' }],
+  );
+  const body = bodyOf(game.addScene([crate]).findByName('Crate') as Entity);
+  network.playAlone({ name: 'Ada' });
+  frame(2);
+  await settle();
+  expect(body.speed).toBe(60);
+  expect(body.pushes).toEqual([[1, 2, 3, 4, 5, 6]]);
+  expect(said).toEqual(['The point of applyImpulse needs numbers, but got 4, NaN, 6.']);
+});
+
 it('spawns prefabs with an owner and values, and says when things begin and end', async () => {
   class Ball extends NetworkScript {
     static scriptTags = [synced('power'), synced('target'), server()('use')];

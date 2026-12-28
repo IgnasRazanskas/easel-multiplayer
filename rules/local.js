@@ -506,6 +506,11 @@ export class LocalRules {
         act(id, ({ entity }) => entity.physics?.body.setLinvel({ x, y, z }, true)),
       impulse: (id, x, y, z) =>
         act(id, ({ entity }) => entity.physics?.applyImpulse(vector(x, y, z))),
+      // Not `applyImpulse` with a point, which the files of older projects do not have.
+      impulseAt: (id, x, y, z, px, py, pz) =>
+        act(id, ({ entity }) =>
+          entity.physics?.body.applyImpulseAtPoint(vector(x, y, z), vector(px, py, pz), true),
+        ),
       moveCharacter: (id, x, y, z) => physicsOf(id)?.character?.move(vector(x, y, z)),
       jump: (id, speed) => {
         const character = physicsOf(id)?.character;
