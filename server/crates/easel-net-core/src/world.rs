@@ -893,10 +893,7 @@ impl World {
             }
             let body_type = part.rigidbody.map(|rigidbody| rigidbody.body_type);
             if !is_networked && (part.character.is_some() || body_type == Some(BodyType::Dynamic)) {
-                eprintln!(
-                    "\"{}\" moves by physics but is no Network Object, so each game simulates its own",
-                    part.name
-                );
+                // Each game simulates its own, such as the parts of a ragdoll.
                 continue;
             }
             let id = part.inside.as_ref().and_then(|id| ids.get(id)).copied();
