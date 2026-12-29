@@ -44,6 +44,7 @@
     "format": "prettier --write ."
   },
   "devDependencies": {
+    "@types/node": "^24.19.5",
     "jsdom": "^31.3.0",
     "playcanvas": "^2.24.4",
     "prettier": "^3.10.3",
