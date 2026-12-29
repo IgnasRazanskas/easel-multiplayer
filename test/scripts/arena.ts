@@ -112,7 +112,9 @@ export class Arena extends NetworkScript {
   }
 
   async later(ball: Entity): Promise<void> {
-    await new Promise((resolve) => setTimeout(resolve, 200));
+    // It lands after some steps of the game, which can take longer than the timer.
+    const landed = new Promise((resolve) => this.entity.once('land', resolve));
+    await Promise.all([landed, new Promise((resolve) => setTimeout(resolve, 200))]);
     const isMoved = ball.getPosition().distance(new Vec3(3, 1, 0)) > 0.1;
     this.said.push('later', isMoved, ball.script!.has('ball'));
     ball.destroy();
